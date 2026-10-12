@@ -1,2 +1,30 @@
 # xsf_tda_soc
-SOC calculation DATA
+
+Reference output data for spin–orbit coupling (SOC) calculations with the **X-TDDFT / XSF-TDA** methods.
+
+The code that produced these results is available at: https://github.com/Quantum-Chemistry-Group-BNU/XTDDFT
+
+## Contents
+
+| Directory | System | Files |
+|-----------|--------|-------|
+| [`atom P3/`](./atom%20P3) | Phosphorus atom (P) | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
+| [`Diatomic/`](./Diatomic) | Diatomic molecules | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
+| [`Octahedral/`](./Octahedral) | Octahedral complexes | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
+| [`Formaldehyd aceton BIA/`](./Formaldehyd%20aceton%20BIA) | Formaldehyde, acetone, BIA | `TDA_*.out` (TDA), `XSF_TDA_*.out` (XSF-TDA) |
+| [`NV center/`](./NV%20center) | NV center models 1–4 | `model*_xsf_tda.out` (XSF-TDA), `model1/2_nevpt2.out` (NEVPT2 reference) |
+
+## File naming
+
+- `alda0_pbe0_x2c.out` – XSF-TDA with the ALDA0 kernel, PBE0 functional, X2C Hamiltonian.
+- `mc_pbe0_x2c.out` – multi-collinear kernel, PBE0 functional, X2C Hamiltonian.
+- `TDA_*.out` / `XSF_TDA_*.out` – conventional TDA vs. XSF-TDA results.
+- `*_nevpt2.out` – NEVPT2 reference results for comparison.
+
+## Usage
+
+All files are plain-text calculation logs; open them with any text editor or parse them with your own scripts to extract excitation energies and SOC data.
+
+## Citation
+
+If you use this data, please cite the XTDDFT project linked above.
