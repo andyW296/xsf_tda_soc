@@ -14,6 +14,10 @@ The code that produced these results is available at: https://github.com/Quantum
 | [`Formaldehyd aceton BIA/`](./Formaldehyd%20aceton%20BIA) | Formaldehyde, acetone, BIA | `TDA_*.out` (TDA), `XSF_TDA_*.out` (XSF-TDA) |
 | [`NV center/`](./NV%20center) | NV center models 1–4 | `model*_xsf_tda.out` (XSF-TDA), `model1/2_nevpt2.out` (NEVPT2 reference) |
 
+## Diradical TDA reruns
+
+The [state-matched TDA reruns](./diradical/tda_state_matched_20261116/) provide completed outputs, full response matrices, molecular inputs, and validation results for CH2, NH2+, SiH2, and PH2+. The target singlet/triplet SOCCs are 19.36, 55.39, 86.07, and 173.42 cm^-1. The accompanying notes explain the negative-root selection and closed-shell-reference limitations.
+
 ## File naming
 
 - `alda0_pbe0_x2c.out` – XSF-TDA with the ALDA0 kernel, PBE0 functional, X2C Hamiltonian.

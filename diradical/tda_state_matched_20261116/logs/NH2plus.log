@@ -1,0 +1,592 @@
+/Users/zhendongli/anaconda3/envs/work/lib/python3.9/site-packages/pyscf/lib/misc.py:148: UserWarning: OpenMP is not available. Setting omp_threads to 2 has no effects.
+  warnings.warn('OpenMP is not available. '
+#INFO: **** input file is /Users/zhendongli/Desktop/XSF-TDA + Multicollienear/-. manuscripts/tda+socsi/audit/diradical_rerun_20261116/run_diagnostics.py ****
+"""Reproduce RKS/TDA logs, retain the full spectrum, and evaluate selected SOCs."""
+import os
+
+for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(key, "2")
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import platform
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import scipy
+from scipy.linalg import eigh
+import pyscf
+from pyscf import dft, gto, lib, symm, tdscf
+
+DEST = Path(__file__).resolve().parent
+PROJECT = DEST.parents[1]
+WORKSPACE = PROJECT.parents[1]
+EV = 27.2113834
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def load_input(name):
+    data = json.loads((PROJECT / "audit/raw_reconciliation_20261116/raw_extracted.json").read_text())
+    source = next(item for item in data if item["file"].endswith("/diradical/tda.out"))
+    run = next(item for item in source["runs"] if item["initial_label"] == name)
+    atoms = []
+    for _, line in run["geometry"]:
+        fields = line.split()
+        atoms.append((fields[2], [float(value) for value in fields[3:6]]))
+    return atoms
+
+
+def describe_root(vector, nocc, orbital_ids, group):
+    nvir = len(orbital_ids) - nocc
+    weights = np.abs(vector.reshape(nocc, nvir)) ** 2
+    indices = np.argsort(weights.ravel())[::-1][:5]
+    transitions = []
+    for index in indices:
+        occupied, virtual = divmod(int(index), nvir)
+        transitions.append({"occupied": occupied + 1, "virtual": nocc + virtual + 1,
+                            "weight": float(weights[occupied, virtual])})
+    excitation_ids = np.bitwise_xor(orbital_ids[:nocc, None], orbital_ids[None, nocc:])
+    irrep_weights = {symm.irrep_id2name(group, int(irrep)): float(weights[excitation_ids == irrep].sum())
+                     for irrep in np.unique(excitation_ids)}
+    return {"transitions": transitions, "irrep_weights": irrep_weights,
+            "dominant_irrep": max(irrep_weights, key=irrep_weights.get),
+            "homo_lumo_weight": float(weights[-1, 0])}
+
+
+def response_spectrum(mf, singlet, orbital_ids, directory):
+    sector = "singlet" if singlet else "triplet"
+    td = tdscf.TDA(mf)
+    td.singlet = singlet
+    td.nstates = 5
+    td.max_cycle = 200
+    td.max_space = 20
+    default_energy, _ = td.kernel()
+    td.analyze()
+    vind, diagonal = td.gen_vind()
+    dimension = len(diagonal)
+    matrix = np.empty((dimension, dimension))
+    for start in range(0, dimension, 24):
+        stop = min(start + 24, dimension)
+        basis = np.zeros((stop - start, dimension))
+        basis[np.arange(stop - start), np.arange(start, stop)] = 1
+        matrix[:, start:stop] = vind(basis).T
+    asymmetry = float(np.max(np.abs(matrix - matrix.T)))
+    if asymmetry > 1e-8:
+        raise RuntimeError(f"{sector} A is not symmetric: {asymmetry}")
+    energy, vectors = eigh((matrix + matrix.T) / 2)
+    nocc = int(np.count_nonzero(mf.mo_occ))
+    nsave = min(12, len(energy))
+    residuals = np.linalg.norm(matrix @ vectors[:, :nsave] - vectors[:, :nsave] * energy[:nsave], axis=0)
+    roots = []
+    for index in range(nsave):
+        record = describe_root(vectors[:, index], nocc, orbital_ids, "C2v")
+        record.update({"root_index": index, "energy_Ha": float(energy[index]),
+                       "energy_eV": float(energy[index] * EV), "residual_norm": float(residuals[index])})
+        roots.append(record)
+    report = {"dimension": dimension, "symmetry_max_error": asymmetry,
+              "negative_root_count": int(np.count_nonzero(energy < 0)),
+              "positive_eig_threshold_Ha": float(td.positive_eig_threshold),
+              "default_energies_eV": (default_energy * EV).tolist(),
+              "default_converged": np.asarray(td.converged).tolist(), "lowest_roots": roots}
+    np.savez_compressed(directory / f"{sector}_full_spectrum.npz", A=matrix, energies_Ha=energy, vectors=vectors)
+    write_json(directory / f"{sector}_spectrum.json", report)
+    print("FULL_SPECTRUM", sector, json.dumps(report), flush=True)
+    return energy, vectors, report
+
+
+def load_soc_modules():
+    package = WORKSPACE / "XTDDFT-main"
+    spec = importlib.util.spec_from_file_location("XTDDFT", package / "__init__.py",
+                                                submodule_search_locations=[str(package)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["XTDDFT"] = module
+    spec.loader.exec_module(module)
+    from XTDDFT.utils.backend import set_backend
+    set_backend("cpu")
+    from XTDDFT.XTDDFT.soc.si_driver import SI_driver
+    from XTDDFT.XTDDFT.soc.x2c_somf import get_soDKH1_somf
+    from XTDDFT.utils.unit import ha2eV, eV2cm_1
+    return SI_driver, get_soDKH1_somf, ha2eV * eV2cm_1
+
+
+def soc_constants(mf, energy, vectors, directory):
+    driver_class, make_integrals, ha_to_cm = load_soc_modules()
+    integrals = make_integrals(mf, mf.mol, lib.param.LIGHT_SPEED, iop="bp", include_mf2e=True,
+                              use_1c=True, mf2e_impl="block-par", nproc=1, backend="cpu")
+    mo_integrals = np.einsum("nij,ik,jl->nkl", integrals, mf.mo_coeff, mf.mo_coeff)
+    count = min(8, len(energy))
+    states = {"|So>": [], "|S->": [],
+              "|S+>": [(float(energy[index]), vectors[:, index]) for index in range(count)]}
+    si = driver_class(mf=mf, S=0, Vso=mo_integrals, ngs=1, states=states, cal_osc=False, backend="cpu")
+    si.make_heff()
+    results = []
+    for index in range(count):
+        components = []
+        for projection in (-1, 0, 1):
+            row, column = si.cal_hso_pos(0, 0, 0, 1, 1, projection, index, 0)
+            components.append(si.hso[row, column] * ha_to_cm)
+        results.append({"triplet_root_index": index, "energy_eV": float(energy[index] * EV),
+                        "socc_cm": float(np.linalg.norm(components)),
+                        "components_real_cm": np.real(components).tolist(),
+                        "components_imag_cm": np.imag(components).tolist()})
+    np.savez_compressed(directory / "soc_matrices.npz", Vso_AO=integrals, Vso_MO=mo_integrals, Hso_Ha=si.hso)
+    write_json(directory / "soc_results.json", {"operator": "BP + one-center SOMF", "light_speed_au": lib.param.LIGHT_SPEED,
+                                                "Ha_to_cm": ha_to_cm, "roots": results})
+    print("SOC_RESULTS", json.dumps(results), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("system", choices=["CH2", "NH2+", "PH2+"])
+    parser.add_argument("--soc-only", action="store_true")
+    args = parser.parse_args()
+    directory = DEST / args.system.replace("+", "plus")
+    directory.mkdir(exist_ok=True)
+    lib.num_threads(2)
+    atoms = load_input(args.system)
+    mol = gto.M(atom=atoms, basis="cc-pvtz", charge=int("+" in args.system), spin=0,
+                symmetry=False, unit="Angstrom", verbose=4, max_memory=3000)
+    mf = dft.RKS(mol)
+    mf.xc = "b3lyp"
+    mf.chkfile = str(directory / "RKS.chk")
+    if args.soc_only:
+        checkpoint = pyscf.scf.chkfile.load(mf.chkfile, "scf")
+        mf.__dict__.update(checkpoint)
+        spectrum = np.load(directory / "triplet_full_spectrum.npz")
+        soc_constants(mf, spectrum["energies_Ha"], spectrum["vectors"], directory)
+        return
+    started = time.time()
+    mf.kernel()
+    if not mf.converged:
+        mf = mf.newton()
+        mf.kernel()
+    if not mf.converged:
+        raise RuntimeError("SCF did not converge")
+    _, _, internal_stable, _ = mf.stability(return_status=True)
+    if not internal_stable:
+        raise RuntimeError("Initial RKS is internally unstable; follow the reference optimization before proceeding")
+    mf.analyze()
+    symmetry_mol = mol.copy()
+    symmetry_mol.symmetry = True
+    symmetry_mol.build(False, False)
+    if symmetry_mol.groupname != "C2v":
+        raise RuntimeError(f"Unexpected point group: {symmetry_mol.groupname}")
+    overlap = mf.get_ovlp()
+    orbital_ids = np.asarray(symm.label_orb_symm(symmetry_mol, symmetry_mol.irrep_id,
+                                              symmetry_mol.symm_orb, mf.mo_coeff, s=overlap,
+                                              check=True, tol=1e-5))
+    # The nonsymmetric integration grid slightly mixes high virtual orbitals.
+    # Retain their projection weights without changing the orbitals or A matrix.
+    projections = []
+    for adapted in symmetry_mol.symm_orb:
+        overlaps = adapted.T @ overlap @ mf.mo_coeff
+        metric = adapted.T @ overlap @ adapted
+        projections.append(np.einsum("ki,ki->i", overlaps, np.linalg.solve(metric, overlaps)))
+    projections = np.asarray(projections)
+    projections /= projections.sum(axis=0)
+    settings = {"system": args.system, "atoms_Angstrom": atoms, "basis": "cc-pvtz", "xc": mf.xc,
+                "pyscf": pyscf.__version__, "libxc": dft.libxc.__version__, "numpy": np.__version__,
+                "scipy": scipy.__version__, "python": sys.version, "platform": platform.platform(),
+                "threads": lib.num_threads(), "light_speed_au": lib.param.LIGHT_SPEED,
+                "SCF_energy_Ha": float(mf.e_tot), "SCF_converged": bool(mf.converged),
+                "internal_stable": bool(internal_stable), "grid_level": mf.grids.level,
+                "num_grid_points": len(mf.grids.weights), "orbital_irreps": [symm.irrep_id2name("C2v", int(i)) for i in orbital_ids],
+                "orbital_symmetry_purity": projections.max(axis=0).tolist(),
+                "orbital_energies_Ha": mf.mo_energy.tolist(), "orbital_occupations": mf.mo_occ.tolist(),
+                "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    write_json(directory / "settings.json", settings)
+    energy, vectors, _ = response_spectrum(mf, False, orbital_ids, directory)
+    response_spectrum(mf, True, orbital_ids, directory)
+    print("RESPONSE_COMPLETED", args.system, time.time() - started, flush=True)
+    soc_constants(mf, energy, vectors, directory)
+    print("ALL_COMPLETED", args.system, time.time() - started, flush=True)
+
+
+if __name__ == "__main__":
+    main()
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Darwin', node='Zhendongs-Macbook-Pro.local', release='23.6.0', version='Darwin Kernel Version 23.6.0: Tue Feb 24 20:49:05 PST 2026; root:xnu-10063.141.1.711.7~1/RELEASE_ARM64_T6030', machine='arm64')  Threads 1
+Python 3.9.13 | packaged by conda-forge | (main, May 27 2022, 17:01:00) 
+[Clang 13.0.1 ]
+numpy 1.24.2  scipy 1.9.3  h5py 3.10.0
+Date: Mon Nov 16 16:31:45 2026
+PySCF version 2.10.0
+PySCF path  /Users/zhendongli/anaconda3/envs/work/lib/python3.9/site-packages/pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 3
+[INPUT] num. electrons = 8
+[INPUT] charge = 1
+[INPUT] spin (= nelec alpha-beta = 2S) = 0
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = Angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 H      0.000000000000   0.000000000000   0.000000000000 AA    0.000000000000   0.000000000000   0.000000000000 Bohr   0.0
+[INPUT]  2 N      1.029500000000   0.000000000000   0.000000000000 AA    1.945473045240   0.000000000000   0.000000000000 Bohr   0.0
+[INPUT]  3 H      1.928873677731   0.000000000000   0.500996245300 AA    3.645042979794   0.000000000000   0.946745693052 Bohr   0.0
+
+nuclear repulsion = 7.46172781974755
+number of shells = 21
+number of NR pGTOs = 74
+number of NR cGTOs = 58
+basis = cc-pvtz
+ecp = {}
+CPU time:         0.45
+
+
+******** <class 'pyscf.dft.rks.RKS'> ********
+method = RKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 50
+direct_scf = True
+direct_scf_tol = 1e-13
+chkfile to save SCF result = /Users/zhendongli/Desktop/XSF-TDA + Multicollienear/-. manuscripts/tda+socsi/audit/diradical_rerun_20261116/NH2plus/RKS.chk
+max_memory 3000 MB (current use 0 MB)
+XC library pyscf.dft.libxc version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018)
+XC functionals = b3lyp
+/Users/zhendongli/anaconda3/envs/work/lib/python3.9/site-packages/pyscf/dft/libxc.py:511: UserWarning: Since PySCF-2.3, B3LYP (and B3P86) are changed to the VWN-RPA variant, corresponding to the original definition by Stephens et al. (issue 1480) and the same as the B3LYP functional in Gaussian. To restore the VWN5 definition, you can put the setting "B3LYP_WITH_VWN5 = True" in pyscf_conf.py
+  warnings.warn('Since PySCF-2.3, B3LYP (and B3P86) are changed to the VWN-RPA variant, '
+    P. J. Stephens, F. J. Devlin, C. F. Chabalowski, and M. J. Frisch.,  J. Phys. Chem. 98, 11623 (1994)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x11160a8b0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x1115dff70>
+small_rho_cutoff = 1e-07
+Set gradient conv threshold to 3.16228e-05
+Initial guess from minao.
+tot grids = 33520
+init E= -55.7415576143772
+  HOMO = -0.279785050208061  LUMO = -0.263292122922902
+cycle= 1 E= -55.3735805019192  delta_E= 0.368  |g|= 0.377  |ddm|= 1.04
+  HOMO = -0.786187167457521  LUMO = -0.702315339531046
+cycle= 2 E= -55.3878619058717  delta_E= -0.0143  |g|= 0.344  |ddm|= 0.408
+  HOMO = -0.693451712979753  LUMO = -0.607131107425929
+cycle= 3 E= -55.410685741771  delta_E= -0.0228  |g|= 0.0131  |ddm|= 0.157
+  HOMO = -0.689477907600184  LUMO = -0.60067633470638
+cycle= 4 E= -55.410717628657  delta_E= -3.19e-05  |g|= 0.00265  |ddm|= 0.00699
+  HOMO = -0.688715931404446  LUMO = -0.600044141698706
+cycle= 5 E= -55.4107189837919  delta_E= -1.36e-06  |g|= 0.000307  |ddm|= 0.00148
+  HOMO = -0.688787037033251  LUMO = -0.600085642175525
+cycle= 6 E= -55.4107190012165  delta_E= -1.74e-08  |g|= 1.27e-05  |ddm|= 0.000153
+  HOMO = -0.688788864839083  LUMO = -0.600085848540266
+cycle= 7 E= -55.4107190012769  delta_E= -6.05e-11  |g|= 2.12e-06  |ddm|= 1.73e-05
+  HOMO = -0.688788321658082  LUMO = -0.600085181563031
+Extra cycle  E= -55.4107190012775  delta_E= -5.26e-13  |g|= 1.25e-06  |ddm|= 1.54e-06
+converged SCF energy = -55.4107190012775
+rhf_internal: lowest eigs of H = [0.06023541 1.09511456 1.49717917]
+<class 'pyscf.dft.rks.RKS'> wavefunction is stable in the internal stability analysis
+**** SCF Summaries ****
+Total Energy =                         -55.410719001277471
+Nuclear Repulsion Energy =               7.461727819747547
+One-electron Energy =                  -86.080802819350652
+Two-electron Coulomb Energy =           30.443842513178922
+DFT Exchange-Correlation Energy =       -7.235486514853283
+**** MO energy ****
+MO #1   energy= -14.843645051066   occ= 2
+MO #2   energy= -1.24569093848656  occ= 2
+MO #3   energy= -0.948507442055551 occ= 2
+MO #4   energy= -0.688788321658082 occ= 2
+MO #5   energy= -0.600085181563031 occ= 0
+MO #6   energy= -0.273610543690254 occ= 0
+MO #7   energy= -0.170138641398499 occ= 0
+MO #8   energy= -0.0575570016897564 occ= 0
+MO #9   energy= 0.119324551897853  occ= 0
+MO #10  energy= 0.124543454824907  occ= 0
+MO #11  energy= 0.126412486203622  occ= 0
+MO #12  energy= 0.208782516978373  occ= 0
+MO #13  energy= 0.23120382153099   occ= 0
+MO #14  energy= 0.272964541930271  occ= 0
+MO #15  energy= 0.476919157241386  occ= 0
+MO #16  energy= 0.520474898980332  occ= 0
+MO #17  energy= 0.529888067662178  occ= 0
+MO #18  energy= 0.738659169847803  occ= 0
+MO #19  energy= 0.742078556635463  occ= 0
+MO #20  energy= 0.90051337963767   occ= 0
+MO #21  energy= 0.999722343695696  occ= 0
+MO #22  energy= 1.11074470055304   occ= 0
+MO #23  energy= 1.15854344675666   occ= 0
+MO #24  energy= 1.38230414143092   occ= 0
+MO #25  energy= 1.96666303056975   occ= 0
+MO #26  energy= 2.1822883427223    occ= 0
+MO #27  energy= 2.37236058101441   occ= 0
+MO #28  energy= 2.49770726511408   occ= 0
+MO #29  energy= 2.56854712826345   occ= 0
+MO #30  energy= 2.58613890440302   occ= 0
+MO #31  energy= 2.84241919636286   occ= 0
+MO #32  energy= 2.90212736145795   occ= 0
+MO #33  energy= 2.98864609802976   occ= 0
+MO #34  energy= 3.0373081510163    occ= 0
+MO #35  energy= 3.12542067173567   occ= 0
+MO #36  energy= 3.14027869162451   occ= 0
+MO #37  energy= 3.18472021570859   occ= 0
+MO #38  energy= 3.26576014252277   occ= 0
+MO #39  energy= 3.45278569394888   occ= 0
+MO #40  energy= 3.50272190533817   occ= 0
+MO #41  energy= 3.52688188027151   occ= 0
+MO #42  energy= 3.62496237978335   occ= 0
+MO #43  energy= 3.62512219943687   occ= 0
+MO #44  energy= 3.64813175417946   occ= 0
+MO #45  energy= 3.77362280073245   occ= 0
+MO #46  energy= 4.01335745392638   occ= 0
+MO #47  energy= 4.01431432638131   occ= 0
+MO #48  energy= 4.11477213167696   occ= 0
+MO #49  energy= 4.20062664341903   occ= 0
+MO #50  energy= 4.31949644570693   occ= 0
+MO #51  energy= 4.61555993093979   occ= 0
+MO #52  energy= 4.84354601797682   occ= 0
+MO #53  energy= 5.34740351456769   occ= 0
+MO #54  energy= 5.49543787879809   occ= 0
+MO #55  energy= 5.61474288298287   occ= 0
+MO #56  energy= 5.70284347250523   occ= 0
+MO #57  energy= 6.8087633896964    occ= 0
+MO #58  energy= 10.2866601269554   occ= 0
+ ** Mulliken pop on meta-lowdin orthogonal AOs  **
+ ** Mulliken pop  **
+pop of  0 H 1s            0.58022
+pop of  0 H 2s            0.01322
+pop of  0 H 3s            0.00755
+pop of  0 H 2px           0.00081
+pop of  0 H 2py           0.00000
+pop of  0 H 2pz           0.00162
+pop of  0 H 3px           0.00029
+pop of  0 H 3py           0.00000
+pop of  0 H 3pz           0.00010
+pop of  0 H 3dxy          0.00000
+pop of  0 H 3dyz          0.00000
+pop of  0 H 3dz^2         0.00007
+pop of  0 H 3dxz          0.00009
+pop of  0 H 3dx2-y2       0.00008
+pop of  1 N 1s            1.99991
+pop of  1 N 2s            1.49982
+pop of  1 N 3s            0.00502
+pop of  1 N 4s            0.00034
+pop of  1 N 2px           1.38078
+pop of  1 N 2py           0.00000
+pop of  1 N 2pz           1.88557
+pop of  1 N 3px           0.00575
+pop of  1 N 3py           0.00000
+pop of  1 N 3pz           0.00092
+pop of  1 N 4px           0.00145
+pop of  1 N 4py           0.00000
+pop of  1 N 4pz           0.00026
+pop of  1 N 3dxy          0.00000
+pop of  1 N 3dyz          0.00000
+pop of  1 N 3dz^2         0.00232
+pop of  1 N 3dxz          0.00342
+pop of  1 N 3dx2-y2       0.00329
+pop of  1 N 4dxy          0.00000
+pop of  1 N 4dyz          0.00000
+pop of  1 N 4dz^2         0.00011
+pop of  1 N 4dxz          0.00015
+pop of  1 N 4dx2-y2       0.00020
+pop of  1 N 4f-3          0.00000
+pop of  1 N 4f-2          0.00000
+pop of  1 N 4f-1          0.00000
+pop of  1 N 4f+0          0.00048
+pop of  1 N 4f+1          0.00072
+pop of  1 N 4f+2          0.00059
+pop of  1 N 4f+3          0.00083
+pop of  2 H 1s            0.58022
+pop of  2 H 2s            0.01322
+pop of  2 H 3s            0.00755
+pop of  2 H 2px           0.00106
+pop of  2 H 2py           0.00000
+pop of  2 H 2pz           0.00137
+pop of  2 H 3px           0.00026
+pop of  2 H 3py           0.00000
+pop of  2 H 3pz           0.00013
+pop of  2 H 3dxy          0.00000
+pop of  2 H 3dyz          0.00000
+pop of  2 H 3dz^2         0.00008
+pop of  2 H 3dxz          0.00011
+pop of  2 H 3dx2-y2       0.00005
+ ** Mulliken atomic charges  **
+charge of    0H =      0.39596
+charge of    1N =      0.20808
+charge of    2H =      0.39596
+
+WARN: System has nonzero charge 1; the dipole moment is origin-dependent.
+Location of origin: [0. 0. 0.]
+
+Dipole moment(X, Y, Z, Debye):  4.61687,  0.00000,  1.26294
+<class 'pyscf.tdscf.rks.TDA'> does not have attributes  max_space
+
+
+******** <class 'pyscf.tdscf.rks.TDA'> for <class 'pyscf.dft.rks.RKS'> ********
+nstates = 5 triplet
+deg_eia_thresh = 1.000e-03
+wfnsym = None
+conv_tol = 1e-05
+eigh lindep = 1e-12
+eigh level_shift = 0
+eigh max_cycle = 200
+chkfile = /Users/zhendongli/Desktop/XSF-TDA + Multicollienear/-. manuscripts/tda+socsi/audit/diradical_rerun_20261116/NH2plus/RKS.chk
+max_memory 3000 MB (current use 0 MB)
+
+
+Excited State energies (eV)
+[ 5.52725532  8.82754297 11.89341403 12.5726788  15.04706956]
+
+** Triplet excitation energies and oscillator strengths **
+Excited State   1:      5.52726 eV    224.31 nm  f=0.0000
+       3 -> 5        -0.70584
+Excited State   2:      8.82754 eV    140.45 nm  f=0.0000
+       4 -> 6         0.70292
+Excited State   3:     11.89341 eV    104.25 nm  f=0.0000
+       4 -> 7        -0.70052
+Excited State   4:     12.57268 eV     98.61 nm  f=0.0000
+       2 -> 5        -0.70340
+Excited State   5:     15.04707 eV     82.40 nm  f=0.0000
+       4 -> 8         0.70332
+
+** Transition electric dipole moments (AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1         0.0000      0.0000      0.0000      0.0000      0.0000
+  2         0.0000      0.0000      0.0000      0.0000      0.0000
+  3         0.0000      0.0000      0.0000      0.0000      0.0000
+  4         0.0000      0.0000      0.0000      0.0000      0.0000
+  5         0.0000      0.0000      0.0000      0.0000      0.0000
+
+** Transition velocity dipole moments (imaginary part, AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  2        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  3        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  4        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  5        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+
+** Transition magnetic dipole moments (imaginary part, AU) **
+state          X           Y           Z
+  1        -0.0000     -0.0000     -0.0000
+  2        -0.0000     -0.0000     -0.0000
+  3        -0.0000     -0.0000     -0.0000
+  4        -0.0000     -0.0000     -0.0000
+  5        -0.0000     -0.0000     -0.0000
+FULL_SPECTRUM triplet {"dimension": 216, "symmetry_max_error": 1.2361190403530005e-14, "negative_root_count": 1, "positive_eig_threshold_Ha": 0.001, "default_energies_eV": [5.527254791174396, 8.82754212219869, 11.89341288828931, 12.572677588807748, 15.047068113669283], "default_converged": [true, true, true, true, true], "lowest_roots": [{"transitions": [{"occupied": 4, "virtual": 5, "weight": 0.9952636817148605}, {"occupied": 4, "virtual": 9, "weight": 0.0035952769413920256}, {"occupied": 2, "virtual": 18, "weight": 0.00026559504322547163}, {"occupied": 2, "virtual": 16, "weight": 0.00023842331542789862}, {"occupied": 2, "virtual": 5, "weight": 0.00018184941334763562}], "irrep_weights": {"A1": 1.4315691929563626e-29, "A2": 1.6301868562265504e-10, "B1": 0.9999999998369814, "B2": 1.408925718239607e-30}, "dominant_irrep": "B1", "homo_lumo_weight": 0.9952636817148605, "root_index": 0, "energy_Ha": -0.07412097135760856, "energy_eV": -2.016934169592305, "residual_norm": 1.7292590338299196e-14}, {"transitions": [{"occupied": 3, "virtual": 5, "weight": 0.9964134562626129}, {"occupied": 3, "virtual": 9, "weight": 0.002241025620125468}, {"occupied": 2, "virtual": 13, "weight": 0.0007045738129054453}, {"occupied": 2, "virtual": 22, "weight": 0.00034343672684088503}, {"occupied": 3, "virtual": 16, "weight": 4.246406847976081e-05}], "irrep_weights": {"A1": 1.0514506239043143e-30, "A2": 0.9999999997841101, "B1": 2.1588987888722553e-10, "B2": 8.959905798200304e-30}, "dominant_irrep": "A2", "homo_lumo_weight": 1.7728596600036526e-11, "root_index": 1, "energy_Ha": 0.20312288831204167, "energy_eV": 5.527254791174345, "residual_norm": 1.2741004560673178e-14}, {"transitions": [{"occupied": 4, "virtual": 6, "weight": 0.9882017962580294}, {"occupied": 4, "virtual": 8, "weight": 0.006025748524467943}, {"occupied": 4, "virtual": 14, "weight": 0.0021267255312525926}, {"occupied": 4, "virtual": 11, "weight": 0.0008619354420245363}, {"occupied": 2, "virtual": 6, "weight": 0.0007618369911149419}], "irrep_weights": {"A1": 0.9999999999943495, "A2": 1.0091953792778544e-30, "B1": 3.938155309711176e-30, "B2": 5.649543846121451e-12}, "dominant_irrep": "A1", "homo_lumo_weight": 1.1263728222774845e-31, "root_index": 2, "energy_Ha": 0.3244062233968849, "energy_eV": 8.827542122198686, "residual_norm": 9.966138637741111e-15}, {"transitions": [{"occupied": 4, "virtual": 7, "weight": 0.9814607866860361}, {"occupied": 4, "virtual": 12, "weight": 0.007641007236270698}, {"occupied": 4, "virtual": 10, "weight": 0.005922024765736287}, {"occupied": 3, "virtual": 6, "weight": 0.0033259070191921825}, {"occupied": 3, "virtual": 11, "weight": 0.0005716192377826692}], "irrep_weights": {"A1": 1.2857727881889806e-11, "A2": 2.974659192646969e-30, "B1": 1.1880425675535772e-30, "B2": 0.9999999999871431}, "dominant_irrep": "B2", "homo_lumo_weight": 4.5617589295761714e-32, "root_index": 3, "energy_Ha": 0.43707490771268, "energy_eV": 11.893412888289351, "residual_norm": 1.210253575549328e-14}, {"transitions": [{"occupied": 2, "virtual": 5, "weight": 0.9895421586358245}, {"occupied": 2, "virtual": 9, "weight": 0.004659639800997053}, {"occupied": 3, "virtual": 13, "weight": 0.0020731115762062866}, {"occupied": 4, "virtual": 16, "weight": 0.0013225786096136296}, {"occupied": 4, "virtual": 18, "weight": 0.0010660343297745922}], "irrep_weights": {"A1": 2.1225831279907053e-29, "A2": 1.9475349643369672e-10, "B1": 0.9999999998052466, "B2": 4.129085314943055e-30}, "dominant_irrep": "B1", "homo_lumo_weight": 0.0002288301527801205, "root_index": 4, "energy_Ha": 0.46203742763661926, "energy_eV": 12.572677588569801, "residual_norm": 1.4585585591325957e-14}, {"transitions": [{"occupied": 4, "virtual": 8, "weight": 0.9893042746434687}, {"occupied": 4, "virtual": 6, "weight": 0.006063873849410727}, {"occupied": 4, "virtual": 14, "weight": 0.0016721997363131158}, {"occupied": 3, "virtual": 7, "weight": 0.000893217103913248}, {"occupied": 4, "virtual": 20, "weight": 0.000575172700109236}], "irrep_weights": {"A1": 0.9999999960075665, "A2": 1.5770574521084703e-30, "B1": 9.71098078111867e-31, "B2": 3.992433958765401e-09}, "dominant_irrep": "A1", "homo_lumo_weight": 1.6483448823164008e-31, "root_index": 5, "energy_Ha": 0.5529696117423062, "energy_eV": 15.047068113669035, "residual_norm": 7.52986457988146e-15}, {"transitions": [{"occupied": 3, "virtual": 6, "weight": 0.95582968753613}, {"occupied": 3, "virtual": 8, "weight": 0.02628340115807712}, {"occupied": 2, "virtual": 7, "weight": 0.00446647812166878}, {"occupied": 4, "virtual": 7, "weight": 0.004112593990316662}, {"occupied": 3, "virtual": 14, "weight": 0.0031674368332504496}], "irrep_weights": {"A1": 3.979682214149055e-09, "A2": 4.8409756336825356e-30, "B1": 1.718088305253105e-30, "B2": 0.9999999960203174}, "dominant_irrep": "B2", "homo_lumo_weight": 6.0006346338963235e-34, "root_index": 6, "energy_Ha": 0.5551448694073311, "energy_eV": 15.106259883985818, "residual_norm": 7.097470866633557e-15}, {"transitions": [{"occupied": 3, "virtual": 7, "weight": 0.7672362757033051}, {"occupied": 4, "virtual": 11, "weight": 0.16866380190446065}, {"occupied": 2, "virtual": 6, "weight": 0.02859733138634357}, {"occupied": 3, "virtual": 12, "weight": 0.01755274067244259}, {"occupied": 3, "virtual": 10, "weight": 0.011190191058489235}], "irrep_weights": {"A1": 0.9999999999993384, "A2": 1.7457193394732308e-30, "B1": 9.830431922606788e-28, "B2": 6.617245634564219e-13}, "dominant_irrep": "A1", "homo_lumo_weight": 1.4221392864956665e-31, "root_index": 7, "energy_Ha": 0.6681603893199537, "energy_eV": 18.181568526478525, "residual_norm": 1.297217614789324e-14}, {"transitions": [{"occupied": 4, "virtual": 11, "weight": 0.8121526488864104}, {"occupied": 3, "virtual": 7, "weight": 0.17571861469427646}, {"occupied": 4, "virtual": 14, "weight": 0.007281048201119674}, {"occupied": 3, "virtual": 12, "weight": 0.0015499340457627872}, {"occupied": 3, "virtual": 10, "weight": 0.0011694778695634123}], "irrep_weights": {"A1": 0.9999999999734778, "A2": 6.601744921422219e-30, "B1": 9.670634334733352e-27, "B2": 2.6522577580227822e-11}, "dominant_irrep": "A1", "homo_lumo_weight": 6.886441061297933e-30, "root_index": 8, "energy_Ha": 0.6936668201596301, "energy_eV": 18.875633795222544, "residual_norm": 1.0878925581617423e-14}, {"transitions": [{"occupied": 4, "virtual": 9, "weight": 0.99538042491495}, {"occupied": 4, "virtual": 5, "weight": 0.0036239867433333927}, {"occupied": 2, "virtual": 5, "weight": 0.00032788535034405545}, {"occupied": 4, "virtual": 27, "weight": 0.000281460292119861}, {"occupied": 4, "virtual": 16, "weight": 0.00019987114752759654}], "irrep_weights": {"A1": 1.0686294677058311e-26, "A2": 3.009551132084286e-11, "B1": 0.9999999999699044, "B2": 1.4164182147502924e-29}, "dominant_irrep": "B1", "homo_lumo_weight": 0.0036239867433333927, "root_index": 9, "energy_Ha": 0.7055678082172362, "energy_eV": 19.199476144096884, "residual_norm": 1.258267881917157e-14}, {"transitions": [{"occupied": 4, "virtual": 10, "weight": 0.9890688200337271}, {"occupied": 4, "virtual": 7, "weight": 0.005654990404287973}, {"occupied": 3, "virtual": 6, "weight": 0.0017967821807113346}, {"occupied": 4, "virtual": 21, "weight": 0.0009061921312981563}, {"occupied": 4, "virtual": 23, "weight": 0.000721184588028692}], "irrep_weights": {"A1": 2.35843262456014e-11, "A2": 1.8395104337583097e-30, "B1": 1.2566860450555495e-29, "B2": 0.9999999999764155}, "dominant_irrep": "B2", "homo_lumo_weight": 6.414768274735869e-31, "root_index": 10, "energy_Ha": 0.7180987535687812, "energy_eV": 19.54046050242222, "residual_norm": 5.508027296855221e-15}, {"transitions": [{"occupied": 3, "virtual": 8, "weight": 0.9364522266872887}, {"occupied": 4, "virtual": 12, "weight": 0.03217067249415609}, {"occupied": 3, "virtual": 6, "weight": 0.02711934961564576}, {"occupied": 3, "virtual": 20, "weight": 0.0009243656356686632}, {"occupied": 2, "virtual": 10, "weight": 0.0006364823459876218}], "irrep_weights": {"A1": 1.2306521332205943e-11, "A2": 3.368011463098842e-30, "B1": 4.641482019216604e-31, "B2": 0.9999999999876926}, "dominant_irrep": "B2", "homo_lumo_weight": 9.127936361041979e-33, "root_index": 11, "energy_Ha": 0.7959396697598057, "energy_eV": 21.658619517103457, "residual_norm": 1.0927889107129976e-14}]}
+
+
+******** <class 'pyscf.tdscf.rks.TDA'> for <class 'pyscf.dft.rks.RKS'> ********
+nstates = 5 singlet
+deg_eia_thresh = 1.000e-03
+wfnsym = None
+conv_tol = 1e-05
+eigh lindep = 1e-12
+eigh level_shift = 0
+eigh max_cycle = 200
+chkfile = /Users/zhendongli/Desktop/XSF-TDA + Multicollienear/-. manuscripts/tda+socsi/audit/diradical_rerun_20261116/NH2plus/RKS.chk
+max_memory 3000 MB (current use 0 MB)
+
+
+Excited State energies (eV)
+[ 6.98283952  9.84965432 12.46071502 15.61735748 17.5182266 ]
+
+** Singlet excitation energies and oscillator strengths **
+Excited State   1:      6.98284 eV    177.56 nm  f=0.0000
+       3 -> 5         0.70662
+Excited State   2:      9.84965 eV    125.88 nm  f=0.0093
+       4 -> 6        -0.70556
+Excited State   3:     12.46072 eV     99.50 nm  f=0.0217
+       4 -> 7        -0.70455
+Excited State   4:     15.61736 eV     79.39 nm  f=0.1704
+       4 -> 8        -0.70556
+Excited State   5:     17.51823 eV     70.77 nm  f=0.4654
+       3 -> 6        -0.68571
+       4 -> 10       -0.15131
+
+** Transition electric dipole moments (AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1        -0.0000     -0.0000      0.0000      0.0000      0.0000
+  2        -0.0493     -0.0000      0.1899      0.0385      0.0093
+  3        -0.2581     -0.0000     -0.0670      0.0711      0.0217
+  4        -0.1678      0.0000      0.6459      0.4453      0.1704
+  5         1.0079     -0.0000      0.2618      1.0843      0.4654
+
+** Transition velocity dipole moments (imaginary part, AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1        -0.0000      0.0000      0.0000      0.0000      0.0000
+  2        -0.0314     -0.0000      0.1210      0.0156      0.0288
+  3        -0.0800     -0.0000     -0.0208      0.0068      0.0099
+  4        -0.0806      0.0000      0.3104      0.1028      0.1194
+  5         0.5546     -0.0000      0.1441      0.3283      0.3400
+
+** Transition magnetic dipole moments (imaginary part, AU) **
+state          X           Y           Z
+  1         0.3464     -0.0000     -1.3337
+  2         0.0000      0.0000      0.0000
+  3         0.0000     -0.1689      0.0000
+  4         0.0000     -0.0000      0.0000
+  5        -0.0000     -0.1914     -0.0000
+FULL_SPECTRUM singlet {"dimension": 216, "symmetry_max_error": 4.6102011097559625e-14, "negative_root_count": 1, "positive_eig_threshold_Ha": 0.001, "default_energies_eV": [6.982838850294481, 9.84965337478106, 12.460713817940523, 15.617355978422966, 17.518224917234217], "default_converged": [true, true, true, true, true], "lowest_roots": [{"transitions": [{"occupied": 4, "virtual": 5, "weight": 0.9975017914695106}, {"occupied": 2, "virtual": 5, "weight": 0.0010274061039633811}, {"occupied": 4, "virtual": 9, "weight": 0.0009575154925253331}, {"occupied": 4, "virtual": 18, "weight": 0.0001266217187103309}, {"occupied": 4, "virtual": 16, "weight": 6.903374954340697e-05}], "irrep_weights": {"A1": 3.7810660246777334e-30, "A2": 1.8335177153504582e-10, "B1": 0.9999999998166479, "B2": 4.806738947298134e-31}, "dominant_irrep": "B1", "homo_lumo_weight": 0.9975017914695106, "root_index": 0, "energy_Ha": -0.005974931170831382, "energy_eV": -0.16258614287810363, "residual_norm": 8.393936437327807e-15}, {"transitions": [{"occupied": 3, "virtual": 5, "weight": 0.9986347876351548}, {"occupied": 3, "virtual": 9, "weight": 0.000916137001001586}, {"occupied": 3, "virtual": 16, "weight": 0.00010080916091569512}, {"occupied": 2, "virtual": 13, "weight": 9.70311036989307e-05}, {"occupied": 3, "virtual": 18, "weight": 6.557187475737702e-05}], "irrep_weights": {"A1": 6.20326630728834e-31, "A2": 0.9999999999520522, "B1": 4.7947956627845087e-11, "B2": 3.8148834442077384e-30}, "dominant_irrep": "A2", "homo_lumo_weight": 2.2962918913670206e-11, "root_index": 1, "energy_Ha": 0.2566146214489776, "energy_eV": 6.9828388502939935, "residual_norm": 1.401847461418425e-14}, {"transitions": [{"occupied": 4, "virtual": 6, "weight": 0.9956190847263546}, {"occupied": 2, "virtual": 6, "weight": 0.0010700998550716861}, {"occupied": 3, "virtual": 7, "weight": 0.000550028367609593}, {"occupied": 4, "virtual": 19, "weight": 0.0004443763068924352}, {"occupied": 3, "virtual": 12, "weight": 0.00040683827068933653}], "irrep_weights": {"A1": 0.9999999999945093, "A2": 7.3298523148871325e-31, "B1": 2.228692043269215e-30, "B2": 5.491998559457686e-12}, "dominant_irrep": "A1", "homo_lumo_weight": 4.065647119826918e-32, "root_index": 2, "energy_Ha": 0.36196812304592846, "energy_eV": 9.849653374781134, "residual_norm": 7.19495675256745e-15}, {"transitions": [{"occupied": 4, "virtual": 7, "weight": 0.9927861105461195}, {"occupied": 4, "virtual": 12, "weight": 0.003256527115157691}, {"occupied": 3, "virtual": 6, "weight": 0.002483003956800865}, {"occupied": 3, "virtual": 8, "weight": 0.0009585838109962763}, {"occupied": 4, "virtual": 23, "weight": 0.00016822063574273072}], "irrep_weights": {"A1": 1.3527076660819682e-11, "A2": 3.9810372666119746e-30, "B1": 1.4208471909226001e-30, "B2": 0.9999999999864726}, "dominant_irrep": "B2", "homo_lumo_weight": 9.691527744563464e-33, "root_index": 3, "energy_Ha": 0.4579228345274311, "energy_eV": 12.460713817940684, "residual_norm": 7.376712892283829e-15}, {"transitions": [{"occupied": 4, "virtual": 8, "weight": 0.9956280529072195}, {"occupied": 4, "virtual": 17, "weight": 0.000945838065893486}, {"occupied": 3, "virtual": 10, "weight": 0.0009340133273357006}, {"occupied": 4, "virtual": 19, "weight": 0.0006581569189960028}, {"occupied": 4, "virtual": 6, "weight": 0.0004444460669956094}], "irrep_weights": {"A1": 0.9999999999860569, "A2": 1.7438557664963867e-30, "B1": 3.393658305023421e-30, "B2": 1.394295154903155e-11}, "dominant_irrep": "A1", "homo_lumo_weight": 3.045343154096696e-32, "root_index": 4, "energy_Ha": 0.573927306408939, "energy_eV": 15.617355978422914, "residual_norm": 8.249437860622946e-15}, {"transitions": [{"occupied": 3, "virtual": 6, "weight": 0.9403914397150873}, {"occupied": 4, "virtual": 10, "weight": 0.04578935455862744}, {"occupied": 3, "virtual": 8, "weight": 0.010330936176884215}, {"occupied": 4, "virtual": 7, "weight": 0.0019271047892913894}, {"occupied": 4, "virtual": 12, "weight": 0.00032375003983136123}], "irrep_weights": {"A1": 3.1848906887033787e-12, "A2": 9.667323102978316e-31, "B1": 9.173593485210061e-29, "B2": 0.9999999999968145}, "dominant_irrep": "B2", "homo_lumo_weight": 8.653666811022777e-32, "root_index": 5, "energy_Ha": 0.6437829587610736, "energy_eV": 17.51822491723396, "residual_norm": 5.943049322012321e-15}, {"transitions": [{"occupied": 2, "virtual": 5, "weight": 0.9498400344165134}, {"occupied": 3, "virtual": 13, "weight": 0.0138087408595346}, {"occupied": 4, "virtual": 16, "weight": 0.012884362908839151}, {"occupied": 4, "virtual": 9, "weight": 0.012473797095986863}, {"occupied": 4, "virtual": 18, "weight": 0.007430145022532914}], "irrep_weights": {"A1": 5.713870328514855e-29, "A2": 3.7008650680692534e-10, "B1": 0.9999999996299136, "B2": 8.571048097645245e-29}, "dominant_irrep": "B1", "homo_lumo_weight": 0.0010121520241432433, "root_index": 6, "energy_Ha": 0.655400083105726, "energy_eV": 17.83434294178177, "residual_norm": 8.485640084111503e-15}, {"transitions": [{"occupied": 4, "virtual": 9, "weight": 0.9860712197284839}, {"occupied": 2, "virtual": 5, "weight": 0.011621040668805508}, {"occupied": 4, "virtual": 5, "weight": 0.00078813723380407}, {"occupied": 4, "virtual": 18, "weight": 0.0004980156566610118}, {"occupied": 3, "virtual": 13, "weight": 0.000392211443287302}], "irrep_weights": {"A1": 1.7705217877771364e-25, "A2": 4.4877542917512685e-11, "B1": 0.9999999999551221, "B2": 2.718656871090502e-28}, "dominant_irrep": "B1", "homo_lumo_weight": 0.00078813723380407, "root_index": 7, "energy_Ha": 0.7235846745177855, "energy_eV": 19.689740000667673, "residual_norm": 1.7211866082031268e-14}, {"transitions": [{"occupied": 3, "virtual": 7, "weight": 0.6674157824593131}, {"occupied": 4, "virtual": 11, "weight": 0.3312457582681142}, {"occupied": 3, "virtual": 12, "weight": 0.0005163204540195725}, {"occupied": 4, "virtual": 6, "weight": 0.00019524710685108268}, {"occupied": 4, "virtual": 8, "weight": 0.00013977826642741422}], "irrep_weights": {"A1": 0.9999999999885286, "A2": 1.7675730005466387e-30, "B1": 1.7474910207111598e-25, "B2": 1.1470603770326794e-11}, "dominant_irrep": "A1", "homo_lumo_weight": 1.6258100761578554e-28, "root_index": 8, "energy_Ha": 0.7241721916914657, "energy_eV": 19.705727155734767, "residual_norm": 9.525828833451642e-15}, {"transitions": [{"occupied": 4, "virtual": 10, "weight": 0.8235038019238453}, {"occupied": 3, "virtual": 8, "weight": 0.1485725301099975}, {"occupied": 3, "virtual": 6, "weight": 0.025414393836006705}, {"occupied": 2, "virtual": 7, "weight": 0.0010172454819542078}, {"occupied": 3, "virtual": 20, "weight": 0.0003758532299823562}], "irrep_weights": {"A1": 1.0712604633041224e-11, "A2": 1.3752698592202727e-30, "B1": 2.0980570541279345e-28, "B2": 0.9999999999892872}, "dominant_irrep": "B2", "homo_lumo_weight": 2.6049608682954536e-33, "root_index": 9, "energy_Ha": 0.7647543715923131, "energy_eV": 20.8100244122245, "residual_norm": 7.214976423362993e-15}, {"transitions": [{"occupied": 4, "virtual": 12, "weight": 0.9886688527796541}, {"occupied": 3, "virtual": 8, "weight": 0.006898795199540485}, {"occupied": 4, "virtual": 7, "weight": 0.0030199796586332494}, {"occupied": 4, "virtual": 10, "weight": 0.00040028361995197347}, {"occupied": 4, "virtual": 21, "weight": 0.00033908713583515916}], "irrep_weights": {"A1": 3.196624953458837e-09, "A2": 2.975790134294438e-29, "B1": 8.021680002760974e-31, "B2": 0.9999999968033756}, "dominant_irrep": "B2", "homo_lumo_weight": 5.261358889824494e-32, "root_index": 10, "energy_Ha": 0.8281831324344949, "energy_eV": 22.536008742088015, "residual_norm": 5.840473351885548e-15}, {"transitions": [{"occupied": 4, "virtual": 11, "weight": 0.4804688773238126}, {"occupied": 3, "virtual": 7, "weight": 0.23939733397188595}, {"occupied": 2, "virtual": 6, "weight": 0.20892735754918892}, {"occupied": 4, "virtual": 14, "weight": 0.03637920940678426}, {"occupied": 3, "virtual": 12, "weight": 0.019339585592259366}], "irrep_weights": {"A1": 0.9999999968069463, "A2": 4.843791203999998e-28, "B1": 1.6341658100225328e-27, "B2": 3.19305336392933e-09}, "dominant_irrep": "A1", "homo_lumo_weight": 2.174194351280903e-34, "root_index": 11, "energy_Ha": 0.8316753830743384, "energy_eV": 22.631037713177694, "residual_norm": 8.366687354357398e-15}]}
+RESPONSE_COMPLETED NH2+ 11.302252769470215
+======================== XTDDFT version information =======================
+Git version: unknown
+====================== current equipment information ======================
+CPU: Apple M3 Pro
+GPU (detected): Apple M3 Pro
+System memory (total): 36.00 GiB
+===========================================================================
+2026-11-16 16:31:57.726 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:744 - Begin to generate Vso
+2026-11-16 16:31:57.727 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:775 - get_soDKH1_somf with iop=bp, SOMF=True, mf2e_impl=block-par->block-par, nproc=1, use_1c=True, (nb,nc)=(58, 58)
+/Users/zhendongli/anaconda3/envs/work/lib/python3.9/site-packages/pyscf/lib/misc.py:148: UserWarning: OpenMP is not available. Setting omp_threads to 1 has no effects.
+  warnings.warn('OpenMP is not available. '
+2026-11-16 16:31:57.835 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:858 - mf2e timing (block-par, nproc=1): total=0.11s
+2026-11-16 16:31:57.836 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:889 - End of generating Vso, cost time=0.11s
+2026-11-16 16:31:57.878 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:284 - Slice of orbitals:
+2026-11-16 16:31:57.879 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:285 - slc slice(0, 4, 1) length: 4
+2026-11-16 16:31:57.879 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:286 - slo slice(4, 4, 1) length: 0
+2026-11-16 16:31:57.879 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:287 - slv slice(4, 58, 1) length: 54
+2026-11-16 16:31:57.880 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:305 - Slice of |S-⟩ is
+2026-11-16 16:31:57.880 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:306 - |S-⟩ CV(1):   Slice slice(0, 216, 1), length: 216
+2026-11-16 16:31:57.881 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:307 - |S-⟩ CO(1):   Slice slice(216, 216, 1), length: 0
+2026-11-16 16:31:57.881 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:308 - |S-⟩ OV(1):   Slice slice(216, 216, 1), length: 0
+2026-11-16 16:31:57.881 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:309 - |S-⟩ O1O2(1): Slice slice(216, 216, 1), length: 0
+2026-11-16 16:31:57.882 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:310 - |S-⟩ O1O1(1): Slice slice(216, 216, 1), length: 0
+2026-11-16 16:31:57.882 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:317 - Slice of |So⟩ is
+2026-11-16 16:31:57.882 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:318 - |So⟩ CV(0):   Slice slice(0, 216, 1), length: 216
+2026-11-16 16:31:57.883 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:319 - |So⟩ CO(0):   Slice slice(216, 216, 1), length: 0
+2026-11-16 16:31:57.883 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:320 - |So⟩ OV(0):   Slice slice(216, 216, 1), length: 0
+2026-11-16 16:31:57.883 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:321 - |So⟩ CV(1):   Slice slice(216, 432, 1), length: 216
+2026-11-16 16:31:57.884 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:323 - Slice of |S+⟩ is
+2026-11-16 16:31:57.884 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:325 - |S+⟩ CV(1):                           length: 216
+2026-11-16 16:31:57.884 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:338 - Interaction among 0 |S-⟩, 1 |GS⟩, 0 |So⟩, 8 |S+⟩.
+2026-11-16 16:31:57.885 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:407 - ==================== Begin to make heff ====================
+2026-11-16 16:31:57.885 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:408 - dim of Heff = 25
+2026-11-16 16:31:57.891 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 9% -- finish 32/325
+2026-11-16 16:31:57.895 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 19% -- finish 64/325
+2026-11-16 16:31:57.899 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 29% -- finish 96/325
+2026-11-16 16:31:57.904 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 39% -- finish 128/325
+2026-11-16 16:31:57.908 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 49% -- finish 160/325
+2026-11-16 16:31:57.912 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 59% -- finish 192/325
+2026-11-16 16:31:57.917 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 68% -- finish 224/325
+2026-11-16 16:31:57.921 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 78% -- finish 256/325
+2026-11-16 16:31:57.927 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 88% -- finish 288/325
+2026-11-16 16:31:57.932 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 98% -- finish 320/325
+2026-11-16 16:31:57.933 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 100% -- finish 325/325
+2026-11-16 16:31:57.933 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:475 - Norm(Hso-Hso.dagger)=0.00e+00
+2026-11-16 16:31:57.933 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:476 - Norm(Heff-Heff.dagger)=0.00e+00
+2026-11-16 16:31:57.934 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:478 - End of contructing heff, cost time 0.05s
+SOC_RESULTS [{"triplet_root_index": 0, "energy_eV": -2.016934169592305, "socc_cm": 55.38677160984274, "components_real_cm": [-4.4372947291982176e-14, 0.0, -4.4372947291982176e-14], "components_imag_cm": [-37.906641013361735, -13.923634709698687, 37.906641013361735]}, {"triplet_root_index": 1, "energy_eV": 5.527254791174345, "socc_cm": 46.11507658467077, "components_real_cm": [-5.367621866219344e-15, 0.0, -5.367621866219344e-15], "components_imag_cm": [8.197403014594698, -44.634128825851164, -8.197403014594698]}, {"triplet_root_index": 2, "energy_eV": 8.827542122198686, "socc_cm": 7.427097971909965e-05, "components_real_cm": [5.251751340474391e-05, 0.0, 5.251751340474391e-05], "components_imag_cm": [3.899413178766706e-14, 2.213132552823182e-14, -3.899413178766706e-14]}, {"triplet_root_index": 3, "energy_eV": 11.893412888289351, "socc_cm": 29.25494851356032, "components_real_cm": [-20.68637247720181, 0.0, -20.68637247720181], "components_imag_cm": [4.8030364369630586e-14, 4.592668923295541e-14, -4.8030364369630586e-14]}, {"triplet_root_index": 4, "energy_eV": 12.572677588569801, "socc_cm": 6.22803901418399, "components_real_cm": [2.1764145137011377e-14, 0.0, 2.1764145137011377e-14], "components_imag_cm": [-4.262474683335911, -1.5655954490348825, 4.262474683335911]}, {"triplet_root_index": 5, "energy_eV": 15.047068113669035, "socc_cm": 0.000533107364387266, "components_real_cm": [0.00037696383245872355, 0.0, 0.00037696383245872355], "components_imag_cm": [1.0460753318684726e-13, 1.4506791150281183e-14, -1.0460753318684726e-13]}, {"triplet_root_index": 6, "energy_eV": 15.106259883985818, "socc_cm": 9.8953801196258, "components_real_cm": [-6.997090385005953, 0.0, -6.997090385005953], "components_imag_cm": [-1.1000005624265427e-14, -1.8236126707348305e-14, 1.1000005624265427e-14]}, {"triplet_root_index": 7, "energy_eV": 18.181568526478525, "socc_cm": 1.9087961579354806e-05, "components_real_cm": [-1.3497227071790065e-05, 0.0, -1.3497227071790065e-05], "components_imag_cm": [1.4781383824376063e-13, 1.3461061211674966e-13, -1.4781383824376063e-13]}]
+ALL_COMPLETED NH2+ 11.959902048110962

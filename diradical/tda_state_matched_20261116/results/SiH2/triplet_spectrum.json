@@ -1,0 +1,514 @@
+{
+  "dimension": 432,
+  "symmetry_max_error": 6.3265365168874155e-15,
+  "negative_root_count": 0,
+  "positive_eig_threshold_Ha": 0.001,
+  "default_energies_eV": [
+    0.3073596249863216,
+    4.788911946997451,
+    4.843790066555962,
+    5.320020050623613,
+    8.061277421125695
+  ],
+  "default_converged": [
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "lowest_roots": [
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 9,
+          "weight": 0.9915550137980574
+        },
+        {
+          "occupied": 8,
+          "virtual": 18,
+          "weight": 0.0033820748840688378
+        },
+        {
+          "occupied": 8,
+          "virtual": 15,
+          "weight": 0.0022648104042109585
+        },
+        {
+          "occupied": 6,
+          "virtual": 9,
+          "weight": 0.0013317150499486353
+        },
+        {
+          "occupied": 6,
+          "virtual": 15,
+          "weight": 0.00083727928213095
+        }
+      ],
+      "irrep_weights": {
+        "A1": 3.078231883843721e-28,
+        "A2": 1.4106889771471851e-12,
+        "B1": 0.9999999999985902,
+        "B2": 7.251099319961687e-30
+      },
+      "dominant_irrep": "B1",
+      "homo_lumo_weight": 0.9915550137980574,
+      "root_index": 0,
+      "energy_Ha": 0.011295259063693875,
+      "energy_eV": 0.30735962498449904,
+      "residual_norm": 6.257528795905688e-14
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 10,
+          "weight": 0.9887130789523907
+        },
+        {
+          "occupied": 8,
+          "virtual": 19,
+          "weight": 0.0030075026025901193
+        },
+        {
+          "occupied": 7,
+          "virtual": 11,
+          "weight": 0.0023943879541674126
+        },
+        {
+          "occupied": 6,
+          "virtual": 10,
+          "weight": 0.0016960648426776685
+        },
+        {
+          "occupied": 8,
+          "virtual": 12,
+          "weight": 0.0011244774873761343
+        }
+      ],
+      "irrep_weights": {
+        "A1": 0.9999999999716056,
+        "A2": 4.171510310843695e-28,
+        "B1": 8.129676564011721e-29,
+        "B2": 2.8395292559571015e-11
+      },
+      "dominant_irrep": "A1",
+      "homo_lumo_weight": 1.6208565243273417e-32,
+      "root_index": 1,
+      "energy_Ha": 0.1759892864173366,
+      "energy_eV": 4.788911946994559,
+      "residual_norm": 9.834399916043622e-15
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 7,
+          "virtual": 9,
+          "weight": 0.992886052690606
+        },
+        {
+          "occupied": 6,
+          "virtual": 14,
+          "weight": 0.003262248566233276
+        },
+        {
+          "occupied": 7,
+          "virtual": 18,
+          "weight": 0.0019334629435252772
+        },
+        {
+          "occupied": 7,
+          "virtual": 15,
+          "weight": 0.0010680295336827309
+        },
+        {
+          "occupied": 7,
+          "virtual": 24,
+          "weight": 0.0002831226791897893
+        }
+      ],
+      "irrep_weights": {
+        "A1": 4.205452705576583e-28,
+        "A2": 0.9999999999961597,
+        "B1": 3.83986409737445e-12,
+        "B2": 1.0572615344723703e-28
+      },
+      "dominant_irrep": "A2",
+      "homo_lumo_weight": 7.078605474681132e-13,
+      "root_index": 2,
+      "energy_Ha": 0.17800602032441246,
+      "energy_eV": 4.84379006655578,
+      "residual_norm": 4.9758729148635016e-14
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 11,
+          "weight": 0.9833422448303123
+        },
+        {
+          "occupied": 8,
+          "virtual": 20,
+          "weight": 0.011059299765846665
+        },
+        {
+          "occupied": 7,
+          "virtual": 10,
+          "weight": 0.002963266987765171
+        },
+        {
+          "occupied": 6,
+          "virtual": 11,
+          "weight": 0.0006398273581774274
+        },
+        {
+          "occupied": 7,
+          "virtual": 21,
+          "weight": 0.0002681911438465147
+        }
+      ],
+      "irrep_weights": {
+        "A1": 5.687729491872169e-11,
+        "A2": 2.404680240909737e-29,
+        "B1": 1.8271813549237225e-30,
+        "B2": 0.9999999999431233
+      },
+      "dominant_irrep": "B2",
+      "homo_lumo_weight": 4.3826708924946086e-32,
+      "root_index": 3,
+      "energy_Ha": 0.19550715126901838,
+      "energy_eV": 5.3200200506230555,
+      "residual_norm": 8.647342438456521e-15
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 12,
+          "weight": 0.9839313555596014
+        },
+        {
+          "occupied": 8,
+          "virtual": 16,
+          "weight": 0.006430118517457557
+        },
+        {
+          "occupied": 8,
+          "virtual": 17,
+          "weight": 0.003964515727844368
+        },
+        {
+          "occupied": 7,
+          "virtual": 13,
+          "weight": 0.0015181925807587057
+        },
+        {
+          "occupied": 8,
+          "virtual": 10,
+          "weight": 0.001133871678495871
+        }
+      ],
+      "irrep_weights": {
+        "A1": 0.9999999998940327,
+        "A2": 5.933143865257984e-30,
+        "B1": 7.560902551369099e-27,
+        "B2": 1.0596761343456666e-10
+      },
+      "dominant_irrep": "A1",
+      "homo_lumo_weight": 2.6877453798040586e-29,
+      "root_index": 4,
+      "energy_Ha": 0.29624651207928754,
+      "energy_eV": 8.061277421102224,
+      "residual_norm": 1.18698849650121e-14
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 6,
+          "virtual": 9,
+          "weight": 0.8428833784403164
+        },
+        {
+          "occupied": 8,
+          "virtual": 15,
+          "weight": 0.12238076892279907
+        },
+        {
+          "occupied": 7,
+          "virtual": 14,
+          "weight": 0.01663984050402556
+        },
+        {
+          "occupied": 8,
+          "virtual": 18,
+          "weight": 0.007883966930180843
+        },
+        {
+          "occupied": 6,
+          "virtual": 18,
+          "weight": 0.004953683308345717
+        }
+      ],
+      "irrep_weights": {
+        "A1": 1.837169698256371e-26,
+        "A2": 3.858416138304512e-12,
+        "B1": 0.9999999999961416,
+        "B2": 5.656756208488304e-28
+      },
+      "dominant_irrep": "B1",
+      "homo_lumo_weight": 0.0030650760788624807,
+      "root_index": 5,
+      "energy_Ha": 0.30134806282619864,
+      "energy_eV": 8.200097674410978,
+      "residual_norm": 6.45073385418242e-14
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 7,
+          "virtual": 10,
+          "weight": 0.9670469804634203
+        },
+        {
+          "occupied": 8,
+          "virtual": 13,
+          "weight": 0.010909862410500444
+        },
+        {
+          "occupied": 7,
+          "virtual": 19,
+          "weight": 0.004311837442216617
+        },
+        {
+          "occupied": 8,
+          "virtual": 11,
+          "weight": 0.0030233492061065024
+        },
+        {
+          "occupied": 7,
+          "virtual": 12,
+          "weight": 0.0029490904832943816
+        }
+      ],
+      "irrep_weights": {
+        "A1": 1.4360987011304067e-10,
+        "A2": 2.4255594223203708e-28,
+        "B1": 8.858059058574063e-29,
+        "B2": 0.9999999998563903
+      },
+      "dominant_irrep": "B2",
+      "homo_lumo_weight": 1.819210712164704e-31,
+      "root_index": 6,
+      "energy_Ha": 0.31380728733037244,
+      "energy_eV": 8.539130409260727,
+      "residual_norm": 6.379152911608554e-15
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 14,
+          "weight": 0.9948873467132683
+        },
+        {
+          "occupied": 7,
+          "virtual": 15,
+          "weight": 0.002802834855454279
+        },
+        {
+          "occupied": 8,
+          "virtual": 28,
+          "weight": 0.0005874746314350436
+        },
+        {
+          "occupied": 6,
+          "virtual": 25,
+          "weight": 0.0005219327446083426
+        },
+        {
+          "occupied": 6,
+          "virtual": 14,
+          "weight": 0.0003360613524797414
+        }
+      ],
+      "irrep_weights": {
+        "A1": 5.43079208046515e-27,
+        "A2": 0.9999999995601422,
+        "B1": 4.398578062525808e-10,
+        "B2": 4.138593001953926e-27
+      },
+      "dominant_irrep": "A2",
+      "homo_lumo_weight": 4.4268461106321815e-13,
+      "root_index": 7,
+      "energy_Ha": 0.334064307069775,
+      "energy_eV": 9.090351939930978,
+      "residual_norm": 2.2816246842150335e-14
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 16,
+          "weight": 0.9648327977360771
+        },
+        {
+          "occupied": 8,
+          "virtual": 17,
+          "weight": 0.012675650056695723
+        },
+        {
+          "occupied": 7,
+          "virtual": 11,
+          "weight": 0.006193148534573747
+        },
+        {
+          "occupied": 6,
+          "virtual": 10,
+          "weight": 0.005987669396104117
+        },
+        {
+          "occupied": 8,
+          "virtual": 12,
+          "weight": 0.005033269681764576
+        }
+      ],
+      "irrep_weights": {
+        "A1": 0.9999999820957179,
+        "A2": 5.4144186754621576e-27,
+        "B1": 9.783411853305696e-26,
+        "B2": 1.790428235632476e-08
+      },
+      "dominant_irrep": "A1",
+      "homo_lumo_weight": 2.5776711926681592e-33,
+      "root_index": 8,
+      "energy_Ha": 0.3389150420693236,
+      "energy_eV": 9.222347149775494,
+      "residual_norm": 3.594618486555639e-15
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 13,
+          "weight": 0.9788665534389042
+        },
+        {
+          "occupied": 7,
+          "virtual": 10,
+          "weight": 0.010077228471812565
+        },
+        {
+          "occupied": 7,
+          "virtual": 12,
+          "weight": 0.0071021184619589235
+        },
+        {
+          "occupied": 8,
+          "virtual": 20,
+          "weight": 0.001020332386223
+        },
+        {
+          "occupied": 7,
+          "virtual": 17,
+          "weight": 0.0007166686406880159
+        }
+      ],
+      "irrep_weights": {
+        "A1": 1.79157103968195e-08,
+        "A2": 3.856792478730671e-27,
+        "B1": 2.114740858931118e-26,
+        "B2": 0.9999999820842892
+      },
+      "dominant_irrep": "B2",
+      "homo_lumo_weight": 4.0879514552412195e-29,
+      "root_index": 9,
+      "energy_Ha": 0.34122530618337044,
+      "energy_eV": 9.285212632338084,
+      "residual_norm": 5.42267077268279e-15
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 8,
+          "virtual": 15,
+          "weight": 0.8648935114164196
+        },
+        {
+          "occupied": 6,
+          "virtual": 9,
+          "weight": 0.127562820336386
+        },
+        {
+          "occupied": 8,
+          "virtual": 18,
+          "weight": 0.0029170307178349956
+        },
+        {
+          "occupied": 8,
+          "virtual": 9,
+          "weight": 0.001269957027204443
+        },
+        {
+          "occupied": 6,
+          "virtual": 15,
+          "weight": 0.0010583755565373252
+        }
+      ],
+      "irrep_weights": {
+        "A1": 8.910901373815354e-26,
+        "A2": 3.905287661028723e-10,
+        "B1": 0.9999999996094714,
+        "B2": 2.0670829285886107e-26
+      },
+      "dominant_irrep": "B1",
+      "homo_lumo_weight": 0.001269957027204443,
+      "root_index": 10,
+      "energy_Ha": 0.347185201113205,
+      "energy_eV": 9.447389618297528,
+      "residual_norm": 6.866203759547211e-14
+    },
+    {
+      "transitions": [
+        {
+          "occupied": 7,
+          "virtual": 11,
+          "weight": 0.9621770821067818
+        },
+        {
+          "occupied": 8,
+          "virtual": 17,
+          "weight": 0.008249760906960349
+        },
+        {
+          "occupied": 8,
+          "virtual": 16,
+          "weight": 0.007126526938096428
+        },
+        {
+          "occupied": 7,
+          "virtual": 20,
+          "weight": 0.006858621136070706
+        },
+        {
+          "occupied": 6,
+          "virtual": 10,
+          "weight": 0.003754172826925507
+        }
+      ],
+      "irrep_weights": {
+        "A1": 0.9999999999465676,
+        "A2": 4.024605569365001e-30,
+        "B1": 7.301504421810493e-28,
+        "B2": 5.3432288605929036e-11
+      },
+      "dominant_irrep": "A1",
+      "homo_lumo_weight": 7.053330266682773e-32,
+      "root_index": 11,
+      "energy_Ha": 0.36068585667322467,
+      "energy_eV": 9.814761132892565,
+      "residual_norm": 6.022134628900952e-15
+    }
+  ]
+}

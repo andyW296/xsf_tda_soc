@@ -1,0 +1,149 @@
+#INFO: **** input file is /Users/zhendongli/Desktop/XSF-TDA + Multicollienear/-. manuscripts/tda+socsi/audit/state_identity_20261116/check_orbitals.py ****
+"""Match the RKS and original XSF ROKS frontier orbitals in the AO metric."""
+import os
+os.environ['OMP_NUM_THREADS'] = '2'
+os.environ['OPENBLAS_NUM_THREADS'] = '2'
+
+import json
+from pathlib import Path
+import numpy as np
+from pyscf import gto, dft, scf, symm, lib
+
+DEST = Path(__file__).resolve().parent
+RERUN = DEST.parent / 'diradical_rerun_20261116'
+original_energies = {'CH2': -39.1666779214051,
+                     'NH2plus': -55.4844917221514,
+                     'PH2plus': -342.149098971379}
+lib.num_threads(2)
+results = {}
+for name, original_energy in original_energies.items():
+    settings = json.loads((RERUN / name / 'settings.json').read_text())
+    mol = gto.M(atom=settings['atoms_Angstrom'], basis='cc-pvtz',
+                charge=int('plus' in name), spin=2, symmetry=True,
+                verbose=4, output=str(DEST / (name + '_ROKS.log')))
+    mf = dft.ROKS(mol)
+    mf.xc = 'b3lyp'
+    mf.chkfile = str(DEST / (name + '_ROKS.chk'))
+    mf.kernel()
+    assert mf.converged
+    assert abs(mf.e_tot - original_energy) < 1e-8
+    rks = scf.chkfile.load(str(RERUN / name / 'RKS.chk'), 'scf')
+    overlap = rks['mo_coeff'].T @ mf.get_ovlp() @ mf.mo_coeff
+    nocc = np.count_nonzero(rks['mo_occ'])
+    frontier = [nocc - 1, nocc]
+    irreps = symm.label_orb_symm(mol, mol.irrep_name, mol.symm_orb, mf.mo_coeff)
+    xyz = mol.atom_coords()
+    bonds = xyz[[0, 2]] - xyz[1]
+    cosine = np.dot(*bonds) / np.prod(np.linalg.norm(bonds, axis=1))
+    centered = (xyz - mol._symm_orig) @ mol._symm_axes.T
+    results[name] = {
+        'ROKS_energy_Ha': mf.e_tot,
+        'original_energy_difference_Ha': mf.e_tot - original_energy,
+        'frontier_orbital_numbers': (np.array(frontier) + 1).tolist(),
+        'RKS_frontier_irreps': [settings['orbital_irreps'][i] for i in frontier],
+        'ROKS_frontier_irreps': [irreps[i] for i in frontier],
+        'ROKS_frontier_occupations': mf.mo_occ[frontier].tolist(),
+        'frontier_overlap_squared': (abs(overlap[np.ix_(frontier, frontier)])**2).tolist(),
+        'symmetry_axes_rows': mol._symm_axes.tolist(),
+        'coordinates_in_symmetry_frame_bohr': centered.tolist(),
+        'bond_lengths_Angstrom': (np.linalg.norm(bonds, axis=1)*lib.param.BOHR).tolist(),
+        'bond_angle_degrees': float(np.degrees(np.arccos(cosine)))
+    }
+    (DEST / 'orbital_correspondence.json').write_text(json.dumps(results, indent=2) + '\n')
+    print(name, json.dumps(results[name]), flush=True)
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Darwin', node='Zhendongs-Macbook-Pro.local', release='23.6.0', version='Darwin Kernel Version 23.6.0: Tue Feb 24 20:49:05 PST 2026; root:xnu-10063.141.1.711.7~1/RELEASE_ARM64_T6030', machine='arm64')  Threads 1
+Python 3.9.13 | packaged by conda-forge | (main, May 27 2022, 17:01:00) 
+[Clang 13.0.1 ]
+numpy 1.24.2  scipy 1.9.3  h5py 3.10.0
+Date: Mon Nov 16 17:41:41 2026
+PySCF version 2.10.0
+PySCF path  /Users/zhendongli/anaconda3/envs/work/lib/python3.9/site-packages/pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 3
+[INPUT] num. electrons = 16
+[INPUT] charge = 1
+[INPUT] spin (= nelec alpha-beta = 2S) = 2
+[INPUT] symmetry True subgroup None
+[INPUT] Mole.unit = angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 H      0.000000000000   0.000000000000   0.000000000000 AA    0.000000000000   0.000000000000   0.000000000000 Bohr   0.0
+[INPUT]  2 P      1.405600000000   0.000000000000   0.000000000000 AA    2.656199040689   0.000000000000   0.000000000000 Bohr   0.0
+[INPUT]  3 H      2.145663468748   0.000000000000   1.194996829378 AA    4.054716311418   0.000000000000   2.258216727248 Bohr   0.0
+
+nuclear repulsion = 11.5097981959079
+point group symmetry = C2v
+symmetry origin: [2.58221776 0.         0.13283628]
+symmetry axis x: [-0.  1. -0.]
+symmetry axis y: [0.87364487 0.         0.48656412]
+symmetry axis z: [ 0.48656412  0.         -0.87364487]
+num. orbitals of irrep A1 = 25
+num. orbitals of irrep A2 = 7
+num. orbitals of irrep B1 = 12
+num. orbitals of irrep B2 = 18
+number of shells = 21
+number of NR pGTOs = 91
+number of NR cGTOs = 62
+basis = cc-pvtz
+ecp = {}
+CPU time:         2.21
+
+
+******** <class 'pyscf.dft.rks_symm.SymAdaptedROKS'> ********
+method = SymAdaptedROKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 50
+direct_scf = True
+direct_scf_tol = 1e-13
+chkfile to save SCF result = /Users/zhendongli/Desktop/XSF-TDA + Multicollienear/-. manuscripts/tda+socsi/audit/state_identity_20261116/PH2plus_ROKS.chk
+max_memory 4000 MB (current use 0 MB)
+num. doubly occ = 7  num. singly occ = 2
+XC library pyscf.dft.libxc version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018)
+XC functionals = b3lyp
+    P. J. Stephens, F. J. Devlin, C. F. Chabalowski, and M. J. Frisch.,  J. Phys. Chem. 98, 11623 (1994)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x113a1e790>
+grids dens level: 3
+symmetrized grids: True
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x113938e50>
+small_rho_cutoff = 1e-07
+Freeze 0 electrons in irreps []
+    16 free electrons in irreps A1 A2 B1 B2
+Set gradient conv threshold to 3.16228e-05
+tot grids = 38800
+init E= -342.391168594481
+HOMO (B1) = -0.212075984372166  LUMO (A1) = -0.0227537619077199
+cycle= 1 E= -342.121164308437  delta_E= 0.27  |g|= 0.231  |ddm|= 0.793
+HOMO (B1) = -0.548000482906257  LUMO (A1) = -0.299383956516255
+cycle= 2 E= -342.141684790783  delta_E= -0.0205  |g|= 0.162  |ddm|= 0.405
+HOMO (B1) = -0.494295072562046  LUMO (A1) = -0.270817964863275
+cycle= 3 E= -342.149004574886  delta_E= -0.00732  |g|= 0.0129  |ddm|= 0.103
+HOMO (B1) = -0.487460624502956  LUMO (A1) = -0.262763376975175
+cycle= 4 E= -342.14908358043  delta_E= -7.9e-05  |g|= 0.00472  |ddm|= 0.0114
+HOMO (B1) = -0.486820221625368  LUMO (A1) = -0.263287736381423
+cycle= 5 E= -342.149097473458  delta_E= -1.39e-05  |g|= 0.00157  |ddm|= 0.00417
+HOMO (B1) = -0.486898207114305  LUMO (A1) = -0.263192176179399
+cycle= 6 E= -342.149098956681  delta_E= -1.48e-06  |g|= 9.28e-05  |ddm|= 0.00139
+HOMO (B1) = -0.486870132902254  LUMO (A1) = -0.263181421592384
+cycle= 7 E= -342.149098971261  delta_E= -1.46e-08  |g|= 1.42e-05  |ddm|= 0.000159
+HOMO (B1) = -0.486874819899232  LUMO (A1) = -0.263183045702534
+cycle= 8 E= -342.149098971377  delta_E= -1.16e-10  |g|= 1.01e-06  |ddm|= 1.44e-05
+HOMO (B1) = -0.486874261782995  LUMO (A1) = -0.263182956904517
+Extra cycle  E= -342.149098971379  delta_E= -1.76e-12  |g|= 7.09e-07  |ddm|= 1.39e-06
+converged SCF energy = -342.149098971379

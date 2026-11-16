@@ -1,0 +1,8 @@
+system,TDA_socc_cm,paper_reference_cm,error_cm,source
+CH2,19.35897433175437,10.86,8.498974331754372,"full-spectrum rerun, local 1A1/3B1 pair"
+NH2+,55.38677160984274,18.26,37.126771609842734,"full-spectrum rerun, local 1A1/3B1 pair"
+SiH2,86.072724555744,56.74,29.332724555744,"full-spectrum rerun, local 1A1/3B1 pair"
+PH2+,173.41694153086002,119.97,53.446941530860016,"full-spectrum rerun, local 1A1/3B1 pair"
+BH,6.030477776195429,4.1,1.9304777761954295,existing raw output
+HSiF,94.00802242916804,78.28,15.728022429168036,existing raw output
+HSiCl,129.6566263098492,108.43,21.226626309849195,existing raw output

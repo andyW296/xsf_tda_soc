@@ -1,0 +1,13 @@
+{
+  "n_systems": 7,
+  "TDA_MSE_cm-1": 23.898648363344822,
+  "TDA_MAE_cm-1": 23.898648363344822,
+  "four_species_rerun": [
+    "CH2",
+    "NH2+",
+    "SiH2",
+    "PH2+"
+  ],
+  "remaining_data_source": "../tda.out",
+  "reference": "EOM-SF-CCSD values used in the manuscript"
+}

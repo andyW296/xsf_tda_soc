@@ -1,0 +1,8 @@
+{
+  "summarize_results.py": "dca6ca426096939f63a7340efb176ba294114ceede35d6454a461dcedacccbc2",
+  "run_diagnostics.py": "eef86a4eefb5cb8b1d647a3ee1abd944c9a487a279f8cb93012cfc4d1c86e117",
+  "validate_results.py": "ffa85780008919f94bd728b889446142509cc34143085f999a2852d74ff7f6fa",
+  "XTDDFT/XTDDFT/soc/si_driver.py": "9175cd4419f229ba458608c2ea0af72ac3b3abd29063716987ec727a10d184b6",
+  "XTDDFT/XTDDFT/soc/x2c_somf.py": "99af6e3097c8b4d1cb1972f357801642a5c0837ef4972329b1f8b913d251e307",
+  "pyscf/tdscf/rhf.py": "53aeff7e47c1600e1d8e84c31ae4a274a5d5e23ecad43210f004ce86af892487"
+}
