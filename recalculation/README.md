@@ -6,6 +6,7 @@ for models 1–4 using the [archived ROKS checkpoints and response vectors][nv].
 It reversed the CV(1) block of the spin-conserving X-TDA vectors and evaluated
 the same state-interaction problem with both signs.
 
+- The [manuscript table index](table-index.md) links each table to the underlying files and state indices.
 - [Molecular geometries and run settings](inputs.json) are read by
   [run.py](run.py). [ORCA input files](orca-6.1.0-inputs/) cover the two smaller
   NV models.

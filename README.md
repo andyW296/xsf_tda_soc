@@ -8,6 +8,8 @@ The code that produced these results is available at: https://github.com/Quantum
 
 The benchmark output files below link to the latest recalculation results. The kernel-specific heavy-element files contain the SOC-SI blocks extracted from the full logs. The NV1 output contains the full MCOL rerun, and the NV2–4 outputs contain the corrected SOC-SI results from the archived response vectors. See [recalculation inputs, full logs, and matrices](./recalculation/) for provenance and reproduction details. The [previous version](https://github.com/andyW296/xsf_tda_soc/tree/63044c178b6707d86cd27de7ffb190463e4b0266) contains the original outputs.
 
+The [manuscript table index](recalculation/table-index.md) lists the source files and zero-based level or root indices for Tables 1–7.
+
 ## Contents
 
 | Directory | System | Files |
