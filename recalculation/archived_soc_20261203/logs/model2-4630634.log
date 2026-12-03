@@ -1,0 +1,381 @@
+330a00c2c5eef545d43414aee4721d42d3aefa8b
+======================== XTDDFT version information =======================
+commit 330a00c2c5eef545d43414aee4721d42d3aefa8b
+Author: dilandaer <88363781+dilandaer@users.noreply.github.com>
+Date:   Tue Dec 1 15:29:46 2026 +0800
+
+    Use physical state labels for SF-TDA-up transition properties
+
+Working tree: dirty (uncommitted changes)
+====================== current equipment information ======================
+CPU: Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz
+GPU (detected): unknown (unavailable or not detected)
+System memory (total): 250.95 GiB
+===========================================================================
+#INFO: **** input file is /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/archived_soc_20261203/run_archived_soc.py ****
+"""Run both SOC-SI conventions using an archived NV- ROKS/response set."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+from pyscf import lib
+
+from run import ROOT, mo_soc, rdks, root_state, save_npz, solve_si
+
+
+def load_response(path, dimension):
+    with np.load(path, allow_pickle=False) as data:
+        energies = data["e_ha"][:3].copy()
+        vectors = data["vectors"][:, :3].copy()
+    if energies.shape != (3,) or vectors.shape != (dimension, 3):
+        raise ValueError(f"Unexpected response shape in {path.name}: {energies.shape}, {vectors.shape}")
+    if not np.isfinite(energies).all() or not np.isfinite(vectors).all():
+        raise ValueError(f"Non-finite response in {path.name}")
+    np.testing.assert_allclose(vectors.T @ vectors, np.eye(3), rtol=0, atol=2e-5)
+    return energies, vectors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=int, choices=range(1, 5))
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--threads", type=int, required=True)
+    args = parser.parse_args()
+    lib.num_threads(args.threads)
+    model = args.model
+    archive = args.archive.resolve()
+    inputs = archive / f"model{model}"
+    out = archive / "results" / f"NV{model}"
+    out.mkdir(parents=True, exist_ok=True)
+    spec = next(s for s in json.loads((ROOT / "inputs.json").read_text()) if s["name"] == f"NV{model}")
+    xyz, = inputs.glob("NVcenter_*.xyz")
+    atoms = [line.split() for line in xyz.read_text().splitlines()[2:] if line.strip()]
+    assert [a[0] for a in atoms] == [a[0] for a in spec["geometry"]]
+    np.testing.assert_allclose(
+        np.array([a[1:] for a in atoms], dtype=float),
+        np.array([a[1:] for a in spec["geometry"]], dtype=float), atol=1e-9, rtol=0,
+    )
+    spec["geometry"] = atoms
+    mf = rdks(spec)
+    checkpoint = inputs / "ROKS.chk"
+    keys = lib.chkfile.load(str(checkpoint), "scf")
+    for name in ("mo_coeff", "mo_energy", "mo_occ", "e_tot"):
+        setattr(mf, name, keys[name])
+    assert np.array_equal(mf.mo_occ, np.sort(mf.mo_occ)[::-1])
+    assert int(np.sum(mf.mo_occ)) == mf.mol.nelectron
+    assert mf.mo_coeff.shape == (mf.mol.nao, mf.mol.nao)
+    np.testing.assert_allclose(mf.mo_coeff.T @ mf.get_ovlp() @ mf.mo_coeff,
+                               np.eye(mf.mol.nao), atol=2e-7, rtol=0)
+    nc, no, nv = map(int, ((mf.mo_occ == n).sum() for n in (2, 1, 0)))
+    assert no == 2
+    cv = nc * nv
+    non_oo = cv + nc * no + no * nv
+    triplet_e, triplet_v = load_response(inputs / "XTDA_mol.npz", non_oo + cv)
+    xsf_name = "XSF_mol_plus10.npz" if model == 4 else "XSF_mol.npz"
+    singlet_e, singlet_v = load_response(inputs / xsf_name, non_oo + no**2 - 1)
+
+    # Match the archive's projected OO basis for a triplet ROKS reference.
+    projection = np.eye(4)[:, :3]
+    projection[::3, 0] = np.array([1., -1.]) / np.sqrt(2)
+    oo = (projection @ singlet_v[non_oo:]).reshape(2, 2, 3)
+    diag = np.einsum("iik->ik", oo)
+    off = oo - np.einsum("ik,ij->ijk", diag, np.eye(2))
+    singlet_si = np.vstack((singlet_v[:non_oo], off.reshape(4, 3), diag))
+    corrected = triplet_v.copy()
+    corrected[-cv:] *= -1
+    print(f"Model {model}: archived ROKS energy {mf.e_tot:.14f}; dimensions C,O,V = {(nc,no,nv)}", flush=True)
+    save_npz(out / "archived-response.npz", sm_e=singlet_e, sm_v=singlet_si,
+             so_e=triplet_e, so_v_original=triplet_v, so_v_corrected=corrected)
+    mo = mo_soc(mf, spec)
+    save_npz(out / "SOC-integrals.npz", vso_mo_ha=mo)
+    states = {"|S->": root_state(singlet_e, singlet_si), "|So>": [], "|S+>": []}
+    for label, vectors in [("original-CV1", triplet_v), ("corrected-CV1", corrected)]:
+        states["|So>"] = root_state(triplet_e, vectors)
+        solve_si(mf, mo, states, out / f"{label}-soc.npz")
+    print(f"COMPLETE archived SOC-SI model {model}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='cu110', release='4.18.0-553.153.1.kos5_8.x86_64', version='#1 SMP Mon Aug 10 17:03:16 CST 2026', machine='x86_64')  Threads 8
+Python 3.12.8 | packaged by Anaconda, Inc. | (main, Dec 11 2024, 16:31:09) [GCC 11.2.0]
+numpy 2.3.5  scipy 1.18.1  h5py 3.16.0
+Date: Thu Dec  3 10:05:21 2026
+PySCF version 2.15.1
+PySCF path  /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.venv/lib/python3.12/site-packages/pyscf
+
+[ENV] PYSCF_MAX_MEMORY 24576
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 100
+[INPUT] num. electrons = 302
+[INPUT] charge = -1
+[INPUT] spin (= nelec alpha-beta = 2S) = 2
+[INPUT] symmetry True subgroup None
+[INPUT] Mole.unit = Angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 H     -3.961619564918  -0.942390837586  -0.889981297095 AA   -7.486375987413  -1.780860585336  -1.681820907496 Bohr   0.0
+[INPUT]  2 H     -3.961619557520  -0.299550996983   1.261125053412 AA   -7.486375973434  -0.566069344638   2.383180959776 Bohr   0.0
+[INPUT]  3 H     -3.961619560285   1.241941832983  -0.371143754190 AA   -7.486375978659   2.346929926979  -0.701360048263 Bohr   0.0
+[INPUT]  4 H     -1.902211175407   2.698163387298  -0.371143708118 AA   -3.594658152607   5.098789841322  -0.701359961199 Bohr   0.0
+[INPUT]  5 H     -1.902211180604  -1.670501571255  -2.151106181138 AA   -3.594658162427  -3.156790460327  -4.065001547210 Bohr   0.0
+[INPUT]  6 H     -1.902211168825  -1.027661819074   2.522249892064 AA   -3.594658140168  -1.941999386721   4.766361513715 Bohr   0.0
+[INPUT]  7 H      0.157197252008   4.154385055630  -0.371143657179 AA    0.297059753829   7.850649971127  -0.701359864938 Bohr   0.0
+[INPUT]  8 H      0.157197255850  -2.398612357543  -3.412231171298 AA    0.297059761091  -4.532720434753  -6.448182387457 Bohr   0.0
+[INPUT]  9 H      0.157197256922  -1.755772698624   3.783374824802 AA    0.297059763115  -3.317929537388   7.149542245451 Bohr   0.0
+[INPUT] 10 H      2.216605663189  -2.483883513142  -2.522249881112 AA    4.188777629586  -4.693859565161  -4.766361493019 Bohr   0.0
+[INPUT] 11 H      2.216605631961  -2.483883500005   0.000000000000 AA    4.188777570574  -4.693859540336   0.000000000000 Bohr   0.0
+[INPUT] 12 H      2.216605663189  -2.483883513142   2.522249881112 AA    4.188777629586  -4.693859565161   4.766361493019 Bohr   0.0
+[INPUT] 13 H      2.216605663991  -0.942390715224   3.412231161932 AA    4.188777631103  -1.780860354107   6.448182369757 Bohr   0.0
+[INPUT] 14 H      1.610530576114   3.640554137993  -1.261124914477 AA    3.043461704094   6.879650262459  -2.383180697228 Bohr   0.0
+[INPUT] 15 H      1.610530557581   1.456269660103  -2.522333040696 AA    3.043461669071   2.751950821108  -4.766518641857 Bohr   0.0
+[INPUT] 16 H      2.216605663991  -0.942390715224  -3.412231161932 AA    4.188777631103  -1.780860354107  -6.448182369757 Bohr   0.0
+[INPUT] 17 H     -3.961619557520  -0.299550996983  -1.261125053412 AA   -7.486375973434  -0.566069344638  -2.383180959776 Bohr   0.0
+[INPUT] 18 H     -3.961619564918  -0.942390837586   0.889981297095 AA   -7.486375987413  -1.780860585336   1.681820907496 Bohr   0.0
+[INPUT] 19 H     -3.961619560285   1.241941832983   0.371143754190 AA   -7.486375978659   2.346929926979   0.701360048263 Bohr   0.0
+[INPUT] 20 H     -1.902211175407   2.698163387298   0.371143708118 AA   -3.594658152607   5.098789841322   0.701359961199 Bohr   0.0
+[INPUT] 21 H     -1.902211168825  -1.027661819074  -2.522249892064 AA   -3.594658140168  -1.941999386721  -4.766361513715 Bohr   0.0
+[INPUT] 22 H     -1.902211180604  -1.670501571255   2.151106181138 AA   -3.594658162427  -3.156790460327   4.065001547210 Bohr   0.0
+[INPUT] 23 H      0.157197252008   4.154385055630   0.371143657179 AA    0.297059753829   7.850649971127   0.701359864938 Bohr   0.0
+[INPUT] 24 H      0.157197256922  -1.755772698624  -3.783374824802 AA    0.297059763115  -3.317929537388  -7.149542245451 Bohr   0.0
+[INPUT] 25 H      0.157197255850  -2.398612357542   3.412231171298 AA    0.297059761091  -4.532720434753   6.448182387457 Bohr   0.0
+[INPUT] 26 H      1.610530577595  -2.912443279316  -2.522249915256 AA    3.043461706892  -5.503720151238  -4.766361557542 Bohr   0.0
+[INPUT] 27 H      1.610530558289  -2.912539316699   0.000000000000 AA    3.043461670409  -5.503901635589   0.000000000000 Bohr   0.0
+[INPUT] 28 H      1.610530577595  -2.912443279316   2.522249915256 AA    3.043461706892  -5.503720151238   4.766361557542 Bohr   0.0
+[INPUT] 29 H      1.610530578135  -0.728110864152   3.783374824660 AA    3.043461707912  -1.375930121567   7.149542245182 Bohr   0.0
+[INPUT] 30 H      2.216605668027   3.426274225821  -0.889981282181 AA    4.188777638729   6.474719914459  -1.681820879312 Bohr   0.0
+[INPUT] 31 H      2.216605635278   1.241941749249  -2.151106212226 AA    4.188777576844   2.346929768744  -4.065001605958 Bohr   0.0
+[INPUT] 32 H      1.610530578135  -0.728110864152  -3.783374824660 AA    3.043461707912  -1.375930121567  -7.149542245182 Bohr   0.0
+[INPUT] 33 C     -3.598286254224   0.728110675920   1.261124673659 AA   -6.799775538270   1.375929765861   2.383180242147 Bohr   0.0
+[INPUT] 34 N     -1.686177676794  -0.000100305061   0.000000000016 AA   -3.186414006496  -0.000189549095   0.000000000029 Bohr   0.0
+[INPUT] 35 C     -3.598286249693  -1.456221339628   0.000000000000 AA   -6.799775529708  -2.751859508644   0.000000000000 Bohr   0.0
+[INPUT] 36 C     -1.538877845394  -0.000000106854   2.522249925070 AA   -2.908057666955  -0.000000201924   4.766361576086 Bohr   0.0
+[INPUT] 37 C     -3.598286254224   0.728110675920  -1.261124673659 AA   -6.799775538270   1.375929765861  -2.383180242147 Bohr   0.0
+[INPUT] 38 C     -1.538877842751   2.184332560362   1.261124862583 AA   -2.908057661961   4.127790304054   2.383180599162 Bohr   0.0
+[INPUT] 39 C     -2.081402052166   0.716942594638   1.241857350230 AA   -3.933279833702   1.354825150901   2.346770277713 Bohr   0.0
+[INPUT] 40 H     -1.902211145656   0.513830970227   3.412231154454 AA   -3.594658096384   0.970999808049   6.448182355626 Bohr   0.0
+[INPUT] 41 C     -2.081402052203   0.716942594627  -1.241857350176 AA   -3.933279833771   1.354825150880  -2.346770277610 Bohr   0.0
+[INPUT] 42 C      0.014125706669   2.188645334933   1.256318504696 AA    0.026693716920   4.135940266830   2.374097899099 Bohr   0.0
+[INPUT] 43 H     -3.961619603687  -2.483883558421  -0.000000000000 AA   -7.486376060675  -4.693859650725  -0.000000000000 Bohr   0.0
+[INPUT] 44 H     -3.961619603509   1.241941778005   2.151106257217 AA   -7.486376060339   2.346929823085   4.065001690979 Bohr   0.0
+[INPUT] 45 H     -3.961619603509   1.241941778005  -2.151106257217 AA   -7.486376060339   2.346929823085  -4.065001690979 Bohr   0.0
+[INPUT] 46 C     -2.081401979182  -1.434220831595   0.000000000007 AA   -3.933279695782  -2.710284573860   0.000000000014 Bohr   0.0
+[INPUT] 47 H     -1.902211145393   2.698163377433   2.151106251897 AA   -3.594658095889   5.098789822679   4.065001680925 Bohr   0.0
+[INPUT] 48 C      0.014140472521  -0.006337233296   2.523551355797 AA    0.026721620337  -0.011975635318   4.768820923730 Bohr   0.0
+[INPUT] 49 C     -1.538877842751   2.184332560362  -1.261124862583 AA   -2.908057661961   4.127790304054  -2.383180599162 Bohr   0.0
+[INPUT] 50 C      0.520530603045   1.456221681264  -2.522249943156 AA    0.983660279210   2.751860154242  -4.766361610266 Bohr   0.0
+[INPUT] 51 C     -1.538877845393  -0.000000106854  -2.522249925070 AA   -2.908057666954  -0.000000201924  -4.766361576086 Bohr   0.0
+[INPUT] 52 C      0.559335736612   1.517997960568  -0.000000000018 AA    1.056991353878   2.868600403122  -0.000000000033 Bohr   0.0
+[INPUT] 53 C      0.520530552657   3.640554120957  -1.261124995652 AA    0.983660183990   6.879650230265  -2.383180850625 Bohr   0.0
+[INPUT] 54 H     -1.902211145656   0.513830970227  -3.412231154454 AA   -3.594658096385   0.970999808049  -6.448182355626 Bohr   0.0
+[INPUT] 55 C      0.014125706641   2.188645334968  -1.256318504687 AA    0.026693716868   4.135940266897  -2.374097899081 Bohr   0.0
+[INPUT] 56 H      0.157197235594   1.970052570344  -3.412231149091 AA    0.297059722812   3.722859808945  -6.448182345491 Bohr   0.0
+[INPUT] 57 H      0.157197247365  -0.214279902687  -4.673356098553 AA    0.297059745055  -0.404930330076  -8.831363108830 Bohr   0.0
+[INPUT] 58 H      0.157197246569   4.154385052088  -2.151106206187 AA    0.297059743551   7.850649964433  -4.065001594545 Bohr   0.0
+[INPUT] 59 H     -1.902211145393   2.698163377433  -2.151106251897 AA   -3.594658095889   5.098789822679  -4.065001680925 Bohr   0.0
+[INPUT] 60 C      0.014140472527  -0.006337233297  -2.523551355800 AA    0.026721620348  -0.011975635319  -4.768820923736 Bohr   0.0
+[INPUT] 61 C      2.070411936994   1.469774662411  -0.000000000005 AA    3.912511525948   2.777471576782  -0.000000000009 Bohr   0.0
+[INPUT] 62 C      0.520530603045   1.456221681264   2.522249943156 AA    0.983660279210   2.751860154242   4.766361610266 Bohr   0.0
+[INPUT] 63 H      0.157197235594   1.970052570344   3.412231149091 AA    0.297059722812   3.722859808945   6.448182345491 Bohr   0.0
+[INPUT] 64 H      0.157197247365  -0.214279902687   4.673356098553 AA    0.297059745055  -0.404930330076   8.831363108830 Bohr   0.0
+[INPUT] 65 H      0.157197246569   4.154385052088   2.151106206187 AA    0.297059743551   7.850649964433   4.065001594545 Bohr   0.0
+[INPUT] 66 H      2.216605635278   1.241941749249   2.151106212226 AA    4.188777576844   2.346929768744   4.065001605958 Bohr   0.0
+[INPUT] 67 C     -1.538877839699  -2.184332457001   1.261125058186 AA   -2.908057656193  -4.127790108731   2.383180968797 Bohr   0.0
+[INPUT] 68 C      0.520530600630  -2.912443369213   0.000000000000 AA    0.983660274647  -5.503720321119   0.000000000000 Bohr   0.0
+[INPUT] 69 C      0.520530545971  -2.912443354298   2.522249850838 AA    0.983660171355  -5.503720292933   4.766361435809 Bohr   0.0
+[INPUT] 70 C     -1.538877839699  -2.184332457001  -1.261125058186 AA   -2.908057656193  -4.127790108730  -2.383180968797 Bohr   0.0
+[INPUT] 71 C      0.559279739052  -0.758991876550   1.314528101229 AA    1.056885533826  -1.434286777449   2.484098094367 Bohr   0.0
+[INPUT] 72 H     -1.902211146034  -3.211994347443  -1.261124900526 AA   -3.594658097100  -6.069789630318  -2.383180670863 Bohr   0.0
+[INPUT] 73 C      0.014089259297  -2.182293989963   1.267262517741 AA    0.026624841369  -4.123937964314   2.394779086457 Bohr   0.0
+[INPUT] 74 H     -1.902211146034  -3.211994347443   1.261124900526 AA   -3.594658097100  -6.069789630318   2.383180670863 Bohr   0.0
+[INPUT] 75 C      0.014089259311  -2.182293989961  -1.267262517742 AA    0.026624841395  -4.123937964311  -2.394779086459 Bohr   0.0
+[INPUT] 76 C      2.070379005825  -0.734917721280   1.272864402484 AA    3.912449295059  -1.388793217308   2.405365114402 Bohr   0.0
+[INPUT] 77 H      0.157197246910  -3.940105148147   2.522249888812 AA    0.297059744196  -7.445719631987   4.766361507569 Bohr   0.0
+[INPUT] 78 H      0.157197246910  -3.940105148147  -2.522249888812 AA    0.297059744196  -7.445719631987  -4.766361507569 Bohr   0.0
+[INPUT] 79 H      0.157197236147  -3.940105143828   0.000000000000 AA    0.297059723857  -7.445719623826   0.000000000000 Bohr   0.0
+[INPUT] 80 C      0.520530552657   3.640554120957   1.261124995652 AA    0.983660183990   6.879650230265   2.383180850625 Bohr   0.0
+[INPUT] 81 C      2.579938944874   2.912443308181   0.000000000000 AA    4.875378023912   5.503720205784   0.000000000000 Bohr   0.0
+[INPUT] 82 H      2.216605668027   3.426274225821   0.889981282181 AA    4.188777638729   6.474719914459   1.681820879312 Bohr   0.0
+[INPUT] 83 H      3.669938991629   2.912443305320   0.000000000000 AA    6.935179588042   5.503720200378   0.000000000000 Bohr   0.0
+[INPUT] 84 C      0.559279739083  -0.758991876562  -1.314528101251 AA    1.056885533884  -1.434286777472  -2.484098094409 Bohr   0.0
+[INPUT] 85 C      2.579938957643  -1.456221649383  -2.522249883010 AA    4.875378048042  -2.751860093996  -4.766361496605 Bohr   0.0
+[INPUT] 86 C      0.520530545971  -2.912443354298  -2.522249850838 AA    0.983660171355  -5.503720292933  -4.766361435809 Bohr   0.0
+[INPUT] 87 C      2.579939042462  -1.456221677028  -0.000000000000 AA    4.875378208325  -2.751860146237  -0.000000000000 Bohr   0.0
+[INPUT] 88 C      0.520530544168  -0.728110771520  -3.783374857956 AA    0.983660167948  -1.375929946519  -7.149542308102 Bohr   0.0
+[INPUT] 89 C      2.579939034686   0.728110843396  -1.261124966522 AA    4.875378193632   1.375930082345  -2.383180795578 Bohr   0.0
+[INPUT] 90 C      2.070379005847  -0.734917721282  -1.272864402489 AA    3.912449295100  -1.388793217312  -2.405365114412 Bohr   0.0
+[INPUT] 91 H      3.669938972324   0.728110820249  -1.261124928921 AA    6.935179551560   1.375930038604  -2.383180724522 Bohr   0.0
+[INPUT] 92 H      3.669938989024  -1.456221649721  -2.522249887025 AA    6.935179583118  -2.751860094635  -4.766361504192 Bohr   0.0
+[INPUT] 93 H      3.669938970591  -1.456221638004   0.000000000000 AA    6.935179548286  -2.751860072492   0.000000000000 Bohr   0.0
+[INPUT] 94 C      0.520530544168  -0.728110771520   3.783374857956 AA    0.983660167948  -1.375929946519   7.149542308102 Bohr   0.0
+[INPUT] 95 C      2.579938957643  -1.456221649383   2.522249883010 AA    4.875378048042  -2.751860093996   4.766361496605 Bohr   0.0
+[INPUT] 96 H      3.669938989024  -1.456221649721   2.522249887025 AA    6.935179583118  -2.751860094635   4.766361504192 Bohr   0.0
+[INPUT] 97 C      2.579939034686   0.728110843396   1.261124966522 AA    4.875378193632   1.375930082345   2.383180795578 Bohr   0.0
+[INPUT] 98 H      3.669938972324   0.728110820249   1.261124928921 AA    6.935179551560   1.375930038604   2.383180724522 Bohr   0.0
+[INPUT] 99 H      1.610530557581   1.456269660103   2.522333040696 AA    3.043461669071   2.751950821108   4.766518641857 Bohr   0.0
+[INPUT]100 H      1.610530576114   3.640554137993   1.261124914477 AA    3.043461704094   6.879650262459   2.383180697228 Bohr   0.0
+
+nuclear repulsion = 6289.76293727009
+point group symmetry = Cs
+symmetry origin: [-1.67888015e-03 -1.77424306e-05  1.33411921e-12]
+symmetry axis x: [ 8.72409389e-04 -9.99999619e-01 -2.27744804e-08]
+symmetry axis y: [ 9.99999619e-01  8.72409389e-04 -1.82239074e-10]
+symmetry axis z: [ 2.02107675e-10 -2.27743127e-08  1.00000000e+00]
+num. orbitals of irrep A' = 463
+num. orbitals of irrep A" = 397
+number of shells = 380
+number of NR pGTOs = 1460
+number of NR cGTOs = 860
+basis = cc-pvdz
+ecp = {}
+CPU time:         2.01
+Model 2: archived ROKS energy -1574.57177289081392; dimensions C,O,V = (150, 2, 708)
+2026-12-03 10:05:22.954 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:744 - Begin to generate Vso
+2026-12-03 10:05:23.242 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:775 - get_soDKH1_somf with iop=bp, SOMF=True, mf2e_impl=block-par->block-par, nproc=6, use_1c=True, (nb,nc)=(860, 860)
+2026-12-03 10:05:27.230 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:824 - mf2e thread control (block-par): temporarily set pyscf/lib threads 8 -> 1
+2026-12-03 10:05:27.246 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:685 - block-par setup: processes=3, tasks=3, blocks=3, max_block_ao=24, use_1c=True
+2026-12-03 10:05:27.499 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 1/3 tasks finished in 0.25s
+2026-12-03 10:05:27.529 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 2/3 tasks finished in 0.28s
+2026-12-03 10:05:27.605 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 3/3 tasks finished in 0.36s
+2026-12-03 10:05:27.612 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:708 - block-par finalize: assembling fso2e from accumulated Gso blocks
+2026-12-03 10:05:28.108 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:858 - mf2e timing (block-par, nproc=6): total=0.88s
+2026-12-03 10:05:28.278 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:889 - End of generating Vso, cost time=5.32s
+STAGE AO SOC: 5.33 s
+STAGE AO to MO SOC: 0.16 s
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:284 - Slice of orbitals:
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:285 - slc slice(0, 150, 1) length: 150
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:286 - slo slice(150, 152, 1) length: 2
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:287 - slv slice(152, 860, 1) length: 708
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:305 - Slice of |S-⟩ is
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:306 - |S-⟩ CV(1):   Slice slice(0, 106200, 1), length: 106200
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:307 - |S-⟩ CO(1):   Slice slice(106200, 106500, 1), length: 300
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:308 - |S-⟩ OV(1):   Slice slice(106500, 107916, 1), length: 1416
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:309 - |S-⟩ O1O2(1): Slice slice(107916, 107920, 1), length: 4
+2026-12-03 10:05:28.599 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:310 - |S-⟩ O1O1(1): Slice slice(107920, 107922, 1), length: 2
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:317 - Slice of |So⟩ is
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:318 - |So⟩ CV(0):   Slice slice(0, 106200, 1), length: 106200
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:319 - |So⟩ CO(0):   Slice slice(106200, 106500, 1), length: 300
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:320 - |So⟩ OV(0):   Slice slice(106500, 107916, 1), length: 1416
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:321 - |So⟩ CV(1):   Slice slice(107916, 214116, 1), length: 106200
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:323 - Slice of |S+⟩ is
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:325 - |S+⟩ CV(1):                           length: 106200
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:338 - Interaction among 3 |S-⟩, 1 |GS⟩, 3 |So⟩, 0 |S+⟩.
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:407 - ==================== Begin to make heff ====================
+2026-12-03 10:05:28.600 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:408 - dim of Heff = 15
+2026-12-03 10:05:28.610 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 10% -- finish 12/120
+2026-12-03 10:05:28.615 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 20% -- finish 24/120
+2026-12-03 10:05:28.629 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 30% -- finish 36/120
+2026-12-03 10:05:29.529 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 40% -- finish 48/120
+2026-12-03 10:05:30.421 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 50% -- finish 60/120
+2026-12-03 10:05:31.122 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 60% -- finish 72/120
+2026-12-03 10:05:31.804 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 70% -- finish 84/120
+2026-12-03 10:05:32.318 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 80% -- finish 96/120
+2026-12-03 10:05:32.881 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 90% -- finish 108/120
+2026-12-03 10:05:33.685 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 100% -- finish 120/120
+2026-12-03 10:05:33.686 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:475 - Norm(Hso-Hso.dagger)=0.00e+00
+2026-12-03 10:05:33.686 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:476 - Norm(Heff-Heff.dagger)=0.00e+00
+2026-12-03 10:05:33.686 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:478 - End of contructing heff, cost time 5.09s
+SOC levels (eV relative to lowest) [0.00000000e+00 1.89127871e-07 1.89223132e-07 4.94792070e-01
+ 4.95087442e-01 1.82774213e+00 2.46092329e+00 2.46092330e+00
+ 2.46113395e+00 2.46121591e+00 2.46142656e+00 2.46142686e+00
+ 2.90680290e+00 2.90680290e+00 2.90680290e+00]
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 1.0] 0.47020558109149585
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.018163295843659
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.100452888226052
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.11683809033762309
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 1.0] 0.47027900354138635
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.100884907089748
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.0179516126190964
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.08790014000881971
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 1.0] 4.479810325648877
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.2448032747199895
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.2450030828840433
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.31473993420345026
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 0.0, 1.0] 0.0
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 0.0, 0.0] 2.9541032122637496
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 1.0, 0.0] 2.9539033324668695
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 2.0, 0.0] 0.19242959560086711
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 0.0, 0.0] 4.379934998235482e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.832304404147922
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.2081597430801694
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 1.0, 0.0] 4.80199706134946e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.09238254164597622
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 2.0, 0.0] 6.0636689965344744e-15
+STAGE original-CV1-soc SOC-SI: 5.17 s
+2026-12-03 10:05:33.772 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:284 - Slice of orbitals:
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:285 - slc slice(0, 150, 1) length: 150
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:286 - slo slice(150, 152, 1) length: 2
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:287 - slv slice(152, 860, 1) length: 708
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:305 - Slice of |S-⟩ is
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:306 - |S-⟩ CV(1):   Slice slice(0, 106200, 1), length: 106200
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:307 - |S-⟩ CO(1):   Slice slice(106200, 106500, 1), length: 300
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:308 - |S-⟩ OV(1):   Slice slice(106500, 107916, 1), length: 1416
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:309 - |S-⟩ O1O2(1): Slice slice(107916, 107920, 1), length: 4
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:310 - |S-⟩ O1O1(1): Slice slice(107920, 107922, 1), length: 2
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:317 - Slice of |So⟩ is
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:318 - |So⟩ CV(0):   Slice slice(0, 106200, 1), length: 106200
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:319 - |So⟩ CO(0):   Slice slice(106200, 106500, 1), length: 300
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:320 - |So⟩ OV(0):   Slice slice(106500, 107916, 1), length: 1416
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:321 - |So⟩ CV(1):   Slice slice(107916, 214116, 1), length: 106200
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:323 - Slice of |S+⟩ is
+2026-12-03 10:05:33.773 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:325 - |S+⟩ CV(1):                           length: 106200
+2026-12-03 10:05:33.774 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:338 - Interaction among 3 |S-⟩, 1 |GS⟩, 3 |So⟩, 0 |S+⟩.
+2026-12-03 10:05:33.774 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:407 - ==================== Begin to make heff ====================
+2026-12-03 10:05:33.774 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:408 - dim of Heff = 15
+2026-12-03 10:05:33.780 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 10% -- finish 12/120
+2026-12-03 10:05:33.785 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 20% -- finish 24/120
+2026-12-03 10:05:33.796 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 30% -- finish 36/120
+2026-12-03 10:05:34.675 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 40% -- finish 48/120
+2026-12-03 10:05:35.570 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 50% -- finish 60/120
+2026-12-03 10:05:36.290 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 60% -- finish 72/120
+2026-12-03 10:05:37.055 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 70% -- finish 84/120
+2026-12-03 10:05:37.595 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 80% -- finish 96/120
+2026-12-03 10:05:38.141 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 90% -- finish 108/120
+2026-12-03 10:05:38.960 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 100% -- finish 120/120
+2026-12-03 10:05:38.960 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:475 - Norm(Hso-Hso.dagger)=0.00e+00
+2026-12-03 10:05:38.960 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:476 - Norm(Heff-Heff.dagger)=0.00e+00
+2026-12-03 10:05:38.960 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:478 - End of contructing heff, cost time 5.19s
+SOC levels (eV relative to lowest) [0.00000000e+00 1.87374569e-07 1.87421281e-07 4.94792066e-01
+ 4.95087438e-01 1.82774212e+00 2.46091817e+00 2.46091817e+00
+ 2.46113395e+00 2.46121590e+00 2.46143169e+00 2.46143199e+00
+ 2.90680289e+00 2.90680289e+00 2.90680290e+00]
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 1.0] 0.47020558109149585
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.0265745174206256
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.108821311647513
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.11676561228072804
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 1.0] 0.47027900354138635
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.1092685948358874
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.0263664502500056
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.09070255745761635
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 1.0] 4.479810325648877
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.2861742618452405
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.286363406367056
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.3209636963897873
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 0.0, 1.0] 0.0
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 0.0, 0.0] 2.8574561679753656
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 1.0, 0.0] 2.857590840963375
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 2.0, 0.0] 0.12782768608120892
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 0.0, 0.0] 4.379935666435342e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.891526044671904
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.22672198459518406
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 1.0, 0.0] 4.802003451993796e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.09581227876616887
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 2.0, 0.0] 6.0636641022300716e-15
+STAGE corrected-CV1-soc SOC-SI: 5.27 s
+COMPLETE archived SOC-SI model 2

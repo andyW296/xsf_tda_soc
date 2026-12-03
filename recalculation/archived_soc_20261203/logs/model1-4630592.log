@@ -1,0 +1,21 @@
+330a00c2c5eef545d43414aee4721d42d3aefa8b
+======================== XTDDFT version information =======================
+commit 330a00c2c5eef545d43414aee4721d42d3aefa8b
+Author: dilandaer <88363781+dilandaer@users.noreply.github.com>
+Date:   Tue Dec 1 15:29:46 2026 +0800
+
+    Use physical state labels for SF-TDA-up transition properties
+
+Working tree: dirty (uncommitted changes)
+====================== current equipment information ======================
+CPU: Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz
+GPU (detected): unknown (unavailable or not detected)
+System memory (total): 250.95 GiB
+===========================================================================
+Traceback (most recent call last):
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/archived_soc_20261203/run_archived_soc.py", line 86, in <module>
+    main()
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/archived_soc_20261203/run_archived_soc.py", line 38, in main
+    xyz, = inputs.glob("*.xyz")
+    ^^^^
+ValueError: too many values to unpack (expected 1)

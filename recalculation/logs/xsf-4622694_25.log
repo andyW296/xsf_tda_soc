@@ -1,0 +1,613 @@
+SLURM job 4622800 2026-12-02T13:30:26+08:00 index=25 stage=all
+330a00c2c5eef545d43414aee4721d42d3aefa8b
+======================== XTDDFT version information =======================
+commit 330a00c2c5eef545d43414aee4721d42d3aefa8b
+Author: dilandaer <88363781+dilandaer@users.noreply.github.com>
+Date:   Tue Dec 1 15:29:46 2026 +0800
+
+    Use physical state labels for SF-TDA-up transition properties
+
+Working tree: dirty (uncommitted changes)
+====================== current equipment information ======================
+CPU: Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz
+GPU (detected): unknown (unavailable or not detected)
+System memory (total): 250.95 GiB
+===========================================================================
+RUN {"name": "SiH2", "family": "diradical", "source": "diradical/xsf_tda.out", "geometry": [["H", "0.000000000000", "0.000000000000", "0.000000000000"], ["Si", "1.477000000000", "0.000000000000", "0.000000000000"], ["H", "2.176320218317", "0.000000000000", "1.300953585741"]], "charge": 0, "spin": 2, "roots": 7, "archived_roks_energy_ha": -290.610781607606, "conventional_tda_source": "diradical/tda.out"} all Python 3.12.8 PySCF 2.15.1 LibXC 7.1.2 threads 8
+#INFO: **** input file is /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/run.py ****
+"""Recalculate the paper's spin-free and spin-orbit results from archived geometries."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+from time import monotonic
+
+import numpy as np
+import pyscf
+from pyscf import dft, gto, lib, scf, tddft
+
+from XTDDFT.XTDDFT.sf_tda_up import SF_TDA_up
+from XTDDFT.XTDDFT.soc.si_driver import SI_driver
+from XTDDFT.XTDDFT.soc.x2c_somf import get_soDKH1_somf
+from XTDDFT.XTDDFT.xsf_tda_down import XSF_TDA_down
+from XTDDFT.XTDDFT.xtda import XTDA
+from XTDDFT.utils.backend import _asnumpy, set_backend
+from XTDDFT.utils.unit import eV2cm_1, ha2eV
+
+ROOT = Path(__file__).resolve().parent
+KERNELS = {"ALDA0": 0, "MCOL": 1}
+START = monotonic()
+
+
+@contextmanager
+def timed(label):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        print(f"STAGE {label}: {monotonic()-start:.2f} s", flush=True)
+
+
+def save_npz(path, **arrays):
+    pending = path.with_suffix(".pending.npz")
+    np.savez(pending, **arrays)
+    pending.replace(path)
+
+
+def rdks(spec, *, conventional=False):
+    family = spec["family"]
+    heavy = family in {"atomic", "diatomic", "octahedral"}
+    basis = "ANO-RCC-VTZP" if heavy else "cc-pvtz"
+    if family == "nv":
+        basis = "cc-pvdz"
+    if spec["name"] in {"BH", "HSiF", "HSiCl"}:
+        basis = {element: "cc-pvtz" if element=="H" else "cc-pcvtz"
+                 for element, *_ in spec["geometry"]}
+    spin = 0 if conventional else spec["spin"]
+    symmetry = not (conventional and family == "carbonyl")
+    geometry = "\n".join(" ".join(row) for row in spec["geometry"])
+    mol = gto.M(atom=geometry, unit="Angstrom", charge=spec["charge"], spin=spin,
+                symmetry=symmetry, basis=basis, verbose=4)
+    mf = (dft.RKS if conventional else dft.ROKS)(mol, xc="pbe0" if heavy else "b3lyp")
+    if heavy:
+        mf = scf.sfx2c(mf)
+    if family == "nv":
+        mf = mf.density_fit()
+        mf.grids.level = 4
+    mf.max_memory = int(os.environ.get("PYSCF_MAX_MEMORY", "16000"))
+    return mf
+
+
+def reference(spec, path, restore=False, conventional=False):
+    mf = rdks(spec, conventional=conventional)
+    mf.chkfile = str(path)
+    if restore:
+        mf.__dict__.update(lib.chkfile.load(str(path),"scf"))
+        mf.converged = True
+        return mf
+    mf.max_cycle = 200
+    mf.conv_tol = 1e-9
+    mf.kernel()
+    if not mf.converged:
+        density = mf.make_rdm1()
+        retry = mf.newton()
+        retry.max_cycle = 100
+        retry.kernel(dm0=density)
+        mf = retry
+    if not mf.converged:
+        raise RuntimeError("SCF failed to converge")
+    mo, _, stable, _ = mf.stability(return_status=True)
+    if not stable:
+        mf.kernel(dm0=mf.make_rdm1(mo, mf.mo_occ))
+        _, _, stable, _ = mf.stability(return_status=True, tol=1e-7, nroots=5)
+    if not (mf.converged and stable):
+        raise RuntimeError("Reference failed internal stability checks")
+    order = np.argsort(-mf.mo_occ, kind="stable")
+    mf.mo_coeff = mf.mo_coeff[:,order]
+    mf.mo_energy = mf.mo_energy[order]
+    mf.mo_occ = mf.mo_occ[order]
+    lib.chkfile.dump(str(path),"scf",dict(mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ,
+                                         mo_energy=mf.mo_energy, e_tot=mf.e_tot))
+    print("REFERENCE", mf.e_tot, "archived", spec["archived_roks_energy_ha"], flush=True)
+    return mf
+
+
+def packed_spin_flip(solver):
+    v = _asnumpy(solver.v)
+    dim = solver.nc*solver.nv + solver.nc*solver.no + solver.no*solver.nv
+    n = solver.no
+    oo = (_asnumpy(solver.vects) @ v[dim:]).reshape(n,n,-1)
+    diag = np.einsum("iik->ik",oo)
+    off = oo - np.einsum("ik,ij->ijk",diag,np.eye(n))
+    return np.vstack((v[:dim],off.reshape(n*n,-1),diag))
+
+
+def root_state(energy, vectors, count=None):
+    return list(zip(energy[:count],vectors.T[:count]))
+
+
+def verify(solver, roots):
+    if len(solver.e) != roots or not np.asarray(_asnumpy(solver.converged)).all():
+        raise RuntimeError(f"{type(solver).__name__} did not converge all {roots} requested roots")
+
+
+def response(spec, mf, out, use_gpu=False):
+    roots = spec["roots"]
+    family = spec["family"]
+    heavy = family in {"atomic","diatomic","octahedral"}
+    if use_gpu:
+        import cupy as cp
+        import gpu4pyscf.dft as gdft
+        free, total = cp.cuda.runtime.memGetInfo()
+        print("GPU memory free/total",free,total,flush=True)
+        set_backend("gpu")
+        gpu_mf = gdft.ROKS(mf.mol, xc=mf.xc).density_fit(auxbasis=mf.with_df.auxbasis)
+        gpu_mf.grids.level = mf.grids.level
+        for attr in ("mo_coeff","mo_occ","mo_energy"):
+            setattr(gpu_mf,attr,cp.asarray(getattr(mf,attr)))
+        gpu_mf.converged = True
+        gpu_mf.e_tot = mf.e_tot
+        gpu_mf.max_memory = mf.max_memory
+        mf = gpu_mf
+    backend = "gpu" if use_gpu else "cpu"
+    if family != "diradical":
+        with timed("XTDA"):
+            td = XTDA(mf, davidson_backend=backend,
+                      davidson_matvec_batch_size=2 if family=="nv" else None)
+            if family == "carbonyl":
+                td.kernel(nstates=roots, init_space=td.init_guess(roots+8))
+            else:
+                td.kernel(nstates=roots)
+            verify(td,roots)
+            spin_conserving = dict(so_e=_asnumpy(td.e),so_v=_asnumpy(td.v))
+    else:
+        spin_conserving = dict(so_e=np.zeros(0),so_v=np.zeros((0,0)))
+    for label in (["MCOL"] if family=="nv" else list(KERNELS)):
+        method = KERNELS[label]
+        with timed(label+" XSF-TDA"):
+            options = {"delta_a_diag_method": "df", "davidson_matvec_batch_size": 2} if family=="nv" else {}
+            xsf = XSF_TDA_down(mf,method=method,SA=3,collinear_samples=20,
+                               davidson_backend=backend,**options)
+            xsf.kernel(nstates=roots, remove=True)
+            verify(xsf,roots)
+        up = dict(sp_e=np.zeros(0),sp_v=np.zeros((0,0)))
+        if heavy:
+            with timed(label+" SF-TDA-up"):
+                td_up = SF_TDA_up(mf,method=method,collinear_samples=20)
+                td_up.kernel(nstates=roots)
+                verify(td_up,roots)
+                up = dict(sp_e=_asnumpy(td_up.e),sp_v=_asnumpy(td_up.v))
+        save_npz(out/f"{label}-response.npz",sm_e=_asnumpy(xsf.e),sm_v=packed_spin_flip(xsf),
+                 backend=backend, **spin_conserving, **up)
+
+
+def mo_soc(mf, spec):
+    relativistic = spec["family"] in {"atomic","diatomic","octahedral"}
+    with timed("AO SOC"):
+        workers = min(lib.num_threads(),6)
+        ao = get_soDKH1_somf(mf,mf.mol,lib.param.LIGHT_SPEED,
+                            iop="x2c" if relativistic else "bp", use_1c=True,
+                            include_mf2e=True, mf2e_impl="block-par", nproc=workers, backend="cpu")
+    with timed("AO to MO SOC"):
+        c = np.asfortranarray(mf.mo_coeff)
+        return np.stack([c.T @ a @ c for a in ao])
+
+
+def solve_si(mf, mo, states, path):
+    with timed(path.stem+" SOC-SI"):
+        si = SI_driver(mf=mf,S=mf.mol.spin/2,Vso=mo,states=states,cal_osc=False,backend="cpu")
+        h = np.asarray(si.make_heff())
+        np.testing.assert_allclose(h,h.conj().T,atol=1e-10,rtol=0)
+        es, vec = np.linalg.eigh(h)
+        labels = np.array([si.cal_pos(i) for i in range(si.dim_hso)])
+        save_npz(path, hso_ha=si.hso, heff_ha=h, energy_ha=es, energy_ev=es*ha2eV,
+                 vector=vec,state_labels_S_M_index_igs=labels)
+        print("SOC levels (eV relative to lowest)",(es-es[0])*ha2eV,flush=True)
+        for i, left in enumerate(labels):
+            if left[1] != -left[0]:
+                continue
+            li = np.where((labels[:,0]==left[0])&(labels[:,2]==left[2])&(labels[:,3]==left[3]))[0]
+            for j,right in enumerate(labels):
+                if j<i or right[1] != -right[0]:
+                    continue
+                ri = np.where((labels[:,0]==right[0])&(labels[:,2]==right[2])&(labels[:,3]==right[3]))[0]
+                print("SOCC [S,M,index,reference]",left.tolist(),right.tolist(),
+                      np.linalg.norm(np.asarray(si.hso)[np.ix_(li,ri)])*ha2eV*eV2cm_1,flush=True)
+
+
+def soc(spec,mf,out):
+    mo=mo_soc(mf,spec)
+    if spec["family"]=="nv":
+        save_npz(out/"SOC-integrals.npz", vso_mo_ha=mo)
+    for label in (["MCOL"] if spec["family"]=="nv" else list(KERNELS)):
+        with np.load(out/f"{label}-response.npz") as v:
+            count=3 if spec["family"]=="nv" else None
+            states={channel:root_state(v[tag+"_e"],v[tag+"_v"],count)
+                    for tag,channel in (("sm","|S->"),("so","|So>"),("sp","|S+>"))}
+            solve_si(mf,mo,states,out/f"{label}-soc.npz")
+            if spec["family"]=="nv":
+                nc=int(np.count_nonzero(mf.mo_occ==2))
+                nv=int(np.count_nonzero(mf.mo_occ==0))
+                states["|So>"]=[(e,np.r_[x[:-nc*nv],-x[-nc*nv:]]) for e,x in states["|So>"]]
+                solve_si(mf,mo,states,out/"MCOL-soc-old-CV1.npz")
+
+
+def conventional_tda(spec,out):
+    with timed("RKS"):
+        mf=reference(spec,out/"RKS.chk",conventional=True)
+    roots=5 if spec["family"]=="diradical" else spec["roots"]
+    states={"|S->":[]}
+    for singlet,label in ((True,"|So>"),(False,"|S+>")):
+        with timed("RKS TDA "+label):
+            td=tddft.TDA(mf)
+            td.singlet=singlet
+            td.max_cycle=200
+            td.nstates=roots
+            td.positive_eig_threshold=-np.inf if spec["family"]=="diradical" else 1e-3
+            td.kernel()
+            if len(td.e)!=roots or not all(td.converged):
+                print("Retrying conventional TDA with a larger initial subspace",flush=True)
+                td.kernel(x0=td.init_guess(mf, nstates=roots+8))
+            if len(td.e)!=roots or not all(td.converged):
+                raise RuntimeError(f"Conventional TDA {label} did not converge all roots")
+            td.analyze()
+            vectors=np.column_stack([x.ravel()/np.linalg.norm(x) for x,_ in td.xy])
+            save_npz(out/("RKS-"+("singlet" if singlet else "triplet")+".npz"),
+                     energy_ha=td.e, vectors=vectors)
+            states[label]=root_state(td.e,vectors)
+    solve_si(mf,mo_soc(mf,spec),states,out/"RKS-TDA-soc.npz")
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("index",type=int)
+    ap.add_argument("stage",choices=["all","roks","response","soc","tda"])
+    ap.add_argument("--gpu",action="store_true")
+    args=ap.parse_args()
+    lib.num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK","2")))
+    spec=json.loads((ROOT/"inputs.json").read_text())[args.index]
+    out=ROOT/"results"/spec["name"]
+    out.mkdir(parents=True,exist_ok=True)
+    print("RUN",json.dumps(spec),args.stage,"Python",platform.python_version(),
+          "PySCF",pyscf.__version__,"LibXC",dft.libxc.__version__,"threads",lib.num_threads(),flush=True)
+    checkpoint=out/"ROKS.chk"
+    if args.stage in ("all","roks"):
+        with timed("ROKS"):
+            mf=reference(spec,checkpoint)
+    elif args.stage!="tda":
+        mf=reference(spec,checkpoint,restore=True)
+    if args.stage in ("all","response"):
+        response(spec,mf,out,use_gpu=args.gpu)
+    if args.stage in ("all","soc"):
+        soc(spec,mf,out)
+    if args.stage=="tda":
+        conventional_tda(spec,out)
+    print("COMPLETE",args.stage,spec["name"],"wall_seconds",monotonic()-START,flush=True)
+
+
+if __name__=="__main__":
+    main()
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='cu121', release='4.18.0-553.153.1.kos5_8.x86_64', version='#1 SMP Mon Aug 10 17:03:16 CST 2026', machine='x86_64')  Threads 8
+Python 3.12.8 | packaged by Anaconda, Inc. | (main, Dec 11 2024, 16:31:09) [GCC 11.2.0]
+numpy 2.3.5  scipy 1.18.1  h5py 3.16.0
+Date: Wed Dec  2 13:30:28 2026
+PySCF version 2.15.1
+PySCF path  /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.venv/lib/python3.12/site-packages/pyscf
+
+[ENV] PYSCF_MAX_MEMORY 24576
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 3
+[INPUT] num. electrons = 16
+[INPUT] charge = 0
+[INPUT] spin (= nelec alpha-beta = 2S) = 2
+[INPUT] symmetry True subgroup None
+[INPUT] Mole.unit = Angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 H      0.000000000000   0.000000000000   0.000000000000 AA    0.000000000000   0.000000000000   0.000000000000 Bohr   0.0
+[INPUT]  2 Si     1.477000000000   0.000000000000   0.000000000000 AA    2.791125485983   0.000000000000   0.000000000000 Bohr   0.0
+[INPUT]  3 H      2.176320218317   0.000000000000   1.300953585741 AA    4.112649171973   0.000000000000   2.458445977821 Bohr   0.0
+
+nuclear repulsion = 10.2405012536011
+point group symmetry = C2v
+symmetry origin: [2.69927537 0.         0.15365287]
+symmetry axis x: [-0.  1. -0.]
+symmetry axis y: [0.85833368 0.         0.5130919 ]
+symmetry axis z: [ 0.5130919   0.         -0.85833368]
+num. orbitals of irrep A1 = 25
+num. orbitals of irrep A2 = 7
+num. orbitals of irrep B1 = 12
+num. orbitals of irrep B2 = 18
+number of shells = 21
+number of NR pGTOs = 91
+number of NR cGTOs = 62
+basis = cc-pvtz
+ecp = {}
+CPU time:         1.49
+
+
+******** <class 'pyscf.dft.rks_symm.SymAdaptedROKS'> ********
+method = SymAdaptedROKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 200
+direct_scf = True
+direct_scf_tol = 1e-13
+chkfile to save SCF result = /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/results/SiH2/ROKS.chk
+max_memory 24576 MB (current use 126 MB)
+num. doubly occ = 7  num. singly occ = 2
+XC library pyscf.dft.libxc version 7.1.2
+    S. Lehtola, C. Steigemann, M. J. T. Oliveira, and M. A. L. Marques,  SoftwareX 7, 1–5 (2018)
+XC functionals = b3lyp
+    P. J. Stephens, F. J. Devlin, C. F. Chabalowski, and M. J. Frisch,  J. Phys. Chem. 98, 11623 (1994)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x1519fad53420>
+grids dens level: 3
+symmetrized grids: True
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x1519fad532e0>
+small_rho_cutoff = 0
+Freeze 0 electrons in irreps []
+    16 free electrons in irreps A1 A2 B1 B2
+Set gradient conv threshold to 3.16228e-05
+tot grids = 38800
+init E= -290.479868645623
+HOMO (B1) = -0.137554659881012  LUMO (A1) = 0.00991595728353811
+cycle= 1 E= -290.605113942169  delta_E= -0.125  |g|= 0.11  |ddm|= 0.876
+HOMO (B1) = -0.150389323894198  LUMO (A1) = 0.0285305836629011
+cycle= 2 E= -290.608977608484  delta_E= -0.00386  |g|= 0.0697  |ddm|= 0.206
+HOMO (B1) = -0.136351984633345  LUMO (A1) = 0.0306284486847321
+cycle= 3 E= -290.610713694154  delta_E= -0.00174  |g|= 0.0093  |ddm|= 0.0629
+HOMO (B1) = -0.136308302533614  LUMO (A1) = 0.0316100224850668
+cycle= 4 E= -290.610778236739  delta_E= -6.45e-05  |g|= 0.00204  |ddm|= 0.0162
+HOMO (B1) = -0.135915212910757  LUMO (A1) = 0.0314684367894102
+cycle= 5 E= -290.61078151283  delta_E= -3.28e-06  |g|= 0.000369  |ddm|= 0.0021
+HOMO (B1) = -0.135834446031371  LUMO (A1) = 0.03154212812853
+cycle= 6 E= -290.610781605931  delta_E= -9.31e-08  |g|= 5.62e-05  |ddm|= 0.000456
+HOMO (B1) = -0.135857105091461  LUMO (A1) = 0.0315234432351721
+cycle= 7 E= -290.610781607567  delta_E= -1.64e-09  |g|= 6.97e-06  |ddm|= 6.64e-05
+HOMO (B1) = -0.135853878489745  LUMO (A1) = 0.0315253974942529
+cycle= 8 E= -290.610781607606  delta_E= -3.85e-11  |g|= 6.48e-07  |ddm|= 1.17e-05
+HOMO (B1) = -0.135853905024918  LUMO (A1) = 0.0315253935943298
+Extra cycle  E= -290.610781607606  delta_E= -2.84e-13  |g|= 2.66e-07  |ddm|= 1.39e-06
+converged SCF energy = -290.610781607606
+rohf_internal: lowest eigs of H = [0.46776135 0.54517415 0.64689575]
+<class 'pyscf.dft.rks_symm.SymAdaptedROKS'> wavefunction is stable in the internal stability analysis
+REFERENCE -290.6107816076059 archived -290.610781607606
+STAGE ROKS: 2.55 s
+2026-12-02 13:30:30.902 +08:00 | INFO     | XTDDFT.XTDDFT.base:__init__:904 - Omega:0.0, alpha:0.2, hyb:0.2
+2026-12-02 13:30:30.902 +08:00 | INFO     | XTDDFT.XTDDFT.xsf_tda_down:__init__:143 - XSF_TDA_down method=0 ALDA0, method=1 multicollinear, method=2 collinear
+davidson 0 7  |r|= 0.0844  e= [-0.01365127  0.04439104  0.1185908   0.18337585  0.18513719  0.22551909
+  0.25572258]  max|de|= 0.256  lindep=    1
+Old state -> New state
+    4     ->     3 
+    3     ->     4 
+davidson 1 14  |r|= 0.0176  e= [-0.02021502  0.03282412  0.11180984  0.17536482  0.1803378   0.22346203
+  0.24685854]  max|de|= -0.0116  lindep= 0.913
+davidson 2 21  |r|= 0.00448  e= [-0.02024333  0.03265485  0.11155294  0.17501369  0.18006642  0.2233562
+  0.24646924]  max|de|= -0.000389  lindep= 0.869
+davidson 3 28  |r|= 0.00142  e= [-0.02024352  0.03265195  0.11154897  0.17497947  0.18005148  0.22335269
+  0.24644961]  max|de|= -3.42e-05  lindep= 0.838
+root 0 converged  |r|= 7.96e-07  e= -0.02024352038989209  max|de|= -3.53e-10
+davidson 4 35  |r|= 0.000473  e= [-0.02024352  0.03265189  0.11154893  0.17497748  0.18005041  0.22335258
+  0.24644726]  max|de|= -2.35e-06  lindep= 0.828
+root 1 converged  |r|= 4.1e-06  e= 0.032651886165554034  max|de|= -7.24e-10
+root 2 converged  |r|= 2.98e-06  e= 0.11154892818939424  max|de|= -3.77e-10
+root 5 converged  |r|= 7.21e-06  e= 0.22335257415238735  max|de|= -1.73e-09
+davidson 5 41  |r|= 0.000258  e= [-0.02024352  0.03265189  0.11154893  0.17497713  0.1800504   0.22335257
+  0.24644682]  max|de|= -4.4e-07  lindep= 0.827
+root 4 converged  |r|= 4.3e-06  e= 0.18005039545106422  max|de|= -1.76e-10
+davidson 6 44  |r|= 6.57e-05  e= [-0.02024352  0.03265189  0.11154893  0.17497704  0.1800504   0.22335257
+  0.24644679]  max|de|= -8.69e-08  lindep= 0.839
+root 3 converged  |r|= 1.31e-05  e= 0.174977040824911  max|de|= -3.18e-09
+root 6 converged  |r|= 1.14e-05  e= 0.24644678665077852  max|de|= -2.04e-09
+converged 7 46  |r|= 1.31e-05  e= [-0.02024352  0.03265189  0.11154893  0.17497704  0.1800504   0.22335257
+  0.24644679]  max|de|= -3.18e-09
+2026-12-02 13:30:32.663 +08:00 | INFO     | XTDDFT.XTDDFT.xsf_tda_down:davidson_process:1284 - XSF_TDA_down davidson converged: [ True  True  True  True  True  True  True]
+
+STAGE ALDA0 XSF-TDA: 1.76 s
+2026-12-02 13:30:32.667 +08:00 | INFO     | XTDDFT.XTDDFT.base:__init__:904 - Omega:0.0, alpha:0.2, hyb:0.2
+2026-12-02 13:30:32.667 +08:00 | INFO     | XTDDFT.XTDDFT.xsf_tda_down:__init__:143 - XSF_TDA_down method=0 ALDA0, method=1 multicollinear, method=2 collinear
+davidson 0 7  |r|= 0.079  e= [-0.02133626  0.03434578  0.11474136  0.17411936  0.17884452  0.20733426
+  0.24475436]  max|de|= 0.245  lindep=    1
+Old state -> New state
+    4     ->     3 
+    3     ->     4 
+davidson 1 14  |r|= 0.0173  e= [-0.0272209   0.02415341  0.10929413  0.16942795  0.17037839  0.20467878
+  0.23651625]  max|de|= -0.0102  lindep= 0.916
+davidson 2 21  |r|= 0.00472  e= [-0.027247    0.02403617  0.10906938  0.16905659  0.17005745  0.20450296
+  0.23616221]  max|de|= -0.000371  lindep= 0.886
+davidson 3 28  |r|= 0.00177  e= [-0.02724715  0.024034    0.10906483  0.16901455  0.17003412  0.2044963
+  0.23614357]  max|de|= -4.2e-05  lindep= 0.848
+root 0 converged  |r|= 9.17e-07  e= -0.02724715245445701  max|de|= -2.88e-10
+davidson 4 35  |r|= 0.000504  e= [-0.02724715  0.02403396  0.10906477  0.1690113   0.17003256  0.20449604
+  0.23613977]  max|de|= -3.81e-06  lindep= 0.836
+root 1 converged  |r|= 3.89e-06  e= 0.024033961490302895  max|de|= -8.21e-10
+root 2 converged  |r|= 6.06e-06  e= 0.10906476795773677  max|de|= -1e-09
+davidson 5 41  |r|= 0.000233  e= [-0.02724715  0.02403396  0.10906477  0.16901101  0.17003252  0.20449603
+  0.23613947]  max|de|= -2.96e-07  lindep= 0.823
+root 4 converged  |r|= 1.24e-05  e= 0.1700325201323541  max|de|= -1.43e-09
+root 5 converged  |r|= 3.15e-06  e= 0.2044960322188325  max|de|= -1.6e-10
+root 6 converged  |r|= 2.27e-05  e= 0.23613946743145564  max|de|= -6.66e-09
+davidson 6 45  |r|= 9.65e-05  e= [-0.02724715  0.02403396  0.10906477  0.1690109   0.17003252  0.20449603
+  0.23613947]  max|de|= -1.06e-07  lindep= 0.912
+root 3 converged  |r|= 2.02e-05  e= 0.16901089400153332  max|de|= -7.22e-09
+converged 7 46  |r|= 2.27e-05  e= [-0.02724715  0.02403396  0.10906477  0.16901089  0.17003252  0.20449603
+  0.23613947]  max|de|= -7.22e-09
+2026-12-02 13:30:35.452 +08:00 | INFO     | XTDDFT.XTDDFT.xsf_tda_down:davidson_process:1284 - XSF_TDA_down davidson converged: [ True  True  True  True  True  True  True]
+
+STAGE MCOL XSF-TDA: 2.79 s
+2026-12-02 13:30:35.459 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:744 - Begin to generate Vso
+2026-12-02 13:30:35.459 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:775 - get_soDKH1_somf with iop=bp, SOMF=True, mf2e_impl=block-par->block-par, nproc=6, use_1c=True, (nb,nc)=(62, 62)
+2026-12-02 13:30:35.461 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:824 - mf2e thread control (block-par): temporarily set pyscf/lib threads 8 -> 1
+2026-12-02 13:30:35.461 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:685 - block-par setup: processes=3, tasks=3, blocks=3, max_block_ao=24, use_1c=True
+2026-12-02 13:30:35.505 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 1/3 tasks finished in 0.04s
+2026-12-02 13:30:35.755 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 2/3 tasks finished in 0.29s
+2026-12-02 13:30:36.248 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 3/3 tasks finished in 0.79s
+2026-12-02 13:30:36.255 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:708 - block-par finalize: assembling fso2e from accumulated Gso blocks
+2026-12-02 13:30:36.256 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:858 - mf2e timing (block-par, nproc=6): total=0.80s
+2026-12-02 13:30:36.257 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:889 - End of generating Vso, cost time=0.80s
+STAGE AO SOC: 0.80 s
+STAGE AO to MO SOC: 0.00 s
+2026-12-02 13:30:36.262 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:284 - Slice of orbitals:
+2026-12-02 13:30:36.262 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:285 - slc slice(0, 7, 1) length: 7
+2026-12-02 13:30:36.262 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:286 - slo slice(7, 9, 1) length: 2
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:287 - slv slice(9, 62, 1) length: 53
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:305 - Slice of |S-⟩ is
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:306 - |S-⟩ CV(1):   Slice slice(0, 371, 1), length: 371
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:307 - |S-⟩ CO(1):   Slice slice(371, 385, 1), length: 14
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:308 - |S-⟩ OV(1):   Slice slice(385, 491, 1), length: 106
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:309 - |S-⟩ O1O2(1): Slice slice(491, 495, 1), length: 4
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:310 - |S-⟩ O1O1(1): Slice slice(495, 497, 1), length: 2
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:317 - Slice of |So⟩ is
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:318 - |So⟩ CV(0):   Slice slice(0, 371, 1), length: 371
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:319 - |So⟩ CO(0):   Slice slice(371, 385, 1), length: 14
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:320 - |So⟩ OV(0):   Slice slice(385, 491, 1), length: 106
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:321 - |So⟩ CV(1):   Slice slice(491, 862, 1), length: 371
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:323 - Slice of |S+⟩ is
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:325 - |S+⟩ CV(1):                           length: 371
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:338 - Interaction among 7 |S-⟩, 1 |GS⟩, 0 |So⟩, 0 |S+⟩.
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:407 - ==================== Begin to make heff ====================
+2026-12-02 13:30:36.263 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:408 - dim of Heff = 10
+2026-12-02 13:30:36.268 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 9% -- finish 5/55
+2026-12-02 13:30:36.277 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 18% -- finish 10/55
+2026-12-02 13:30:36.301 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 27% -- finish 15/55
+2026-12-02 13:30:36.317 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 36% -- finish 20/55
+2026-12-02 13:30:36.341 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 45% -- finish 25/55
+2026-12-02 13:30:36.360 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 54% -- finish 30/55
+2026-12-02 13:30:36.374 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 63% -- finish 35/55
+2026-12-02 13:30:36.408 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 72% -- finish 40/55
+2026-12-02 13:30:36.437 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 81% -- finish 45/55
+2026-12-02 13:30:36.470 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 90% -- finish 50/55
+2026-12-02 13:30:36.507 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 100% -- finish 55/55
+2026-12-02 13:30:36.508 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:475 - Norm(Hso-Hso.dagger)=0.00e+00
+2026-12-02 13:30:36.508 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:476 - Norm(Heff-Heff.dagger)=0.00e+00
+2026-12-02 13:30:36.508 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:478 - End of contructing heff, cost time 0.24s
+SOC levels (eV relative to lowest) [0.         0.55099731 0.55099937 0.55110637 1.43950949 3.58645782
+ 5.31238097 5.4504286  6.62874042 7.25717229]
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 1.0] 73.88338913216904
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 1.0] 1.8098282003155668e-06
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 1.0] 100.02935975076478
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 0.0, 1.0] 46.987268309254276
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 0.0, 1.0] 23.691194310592252
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 0.0, 1.0] 23.45812492681784
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 0.0, 1.0] 58.30343952217402
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 0.0, 1.0] 0.0
+STAGE ALDA0-soc SOC-SI: 0.25 s
+2026-12-02 13:30:36.516 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:284 - Slice of orbitals:
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:285 - slc slice(0, 7, 1) length: 7
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:286 - slo slice(7, 9, 1) length: 2
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:287 - slv slice(9, 62, 1) length: 53
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:305 - Slice of |S-⟩ is
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:306 - |S-⟩ CV(1):   Slice slice(0, 371, 1), length: 371
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:307 - |S-⟩ CO(1):   Slice slice(371, 385, 1), length: 14
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:308 - |S-⟩ OV(1):   Slice slice(385, 491, 1), length: 106
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:309 - |S-⟩ O1O2(1): Slice slice(491, 495, 1), length: 4
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:310 - |S-⟩ O1O1(1): Slice slice(495, 497, 1), length: 2
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:317 - Slice of |So⟩ is
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:318 - |So⟩ CV(0):   Slice slice(0, 371, 1), length: 371
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:319 - |So⟩ CO(0):   Slice slice(371, 385, 1), length: 14
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:320 - |So⟩ OV(0):   Slice slice(385, 491, 1), length: 106
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:321 - |So⟩ CV(1):   Slice slice(491, 862, 1), length: 371
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:323 - Slice of |S+⟩ is
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:325 - |S+⟩ CV(1):                           length: 371
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:338 - Interaction among 7 |S-⟩, 1 |GS⟩, 0 |So⟩, 0 |S+⟩.
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:407 - ==================== Begin to make heff ====================
+2026-12-02 13:30:36.517 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:408 - dim of Heff = 10
+2026-12-02 13:30:36.519 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 9% -- finish 5/55
+2026-12-02 13:30:36.525 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 18% -- finish 10/55
+2026-12-02 13:30:36.548 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 27% -- finish 15/55
+2026-12-02 13:30:36.563 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 36% -- finish 20/55
+2026-12-02 13:30:36.586 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 45% -- finish 25/55
+2026-12-02 13:30:36.605 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 54% -- finish 30/55
+2026-12-02 13:30:36.620 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 63% -- finish 35/55
+2026-12-02 13:30:36.652 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 72% -- finish 40/55
+2026-12-02 13:30:36.679 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 81% -- finish 45/55
+2026-12-02 13:30:36.712 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 90% -- finish 50/55
+2026-12-02 13:30:36.748 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 100% -- finish 55/55
+2026-12-02 13:30:36.749 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:475 - Norm(Hso-Hso.dagger)=0.00e+00
+2026-12-02 13:30:36.749 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:476 - Norm(Heff-Heff.dagger)=0.00e+00
+2026-12-02 13:30:36.749 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:478 - End of contructing heff, cost time 0.23s
+SOC levels (eV relative to lowest) [0.         0.74152343 0.7415261  0.74157701 1.3955307  3.70939165
+ 5.34056085 5.36835536 6.306155   7.16722315]
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 1.0] 69.67537746446551
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 1.0] 5.473919973856388e-06
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 1.0] 103.12216935660057
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 0.0, 1.0] 46.5979054309966
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 0.0, 1.0] 23.977553818214673
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 0.0, 1.0] 24.898207488328307
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 0.0, 1.0] 58.59652488616884
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 1.0] [1.0, -1.0, 0.0, 1.0] 0.0
+STAGE MCOL-soc SOC-SI: 0.24 s
+COMPLETE all SiH2 wall_seconds 8.40702379704453

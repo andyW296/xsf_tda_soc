@@ -1,0 +1,502 @@
+SLURM job 4622696 2026-12-02T13:21:44+08:00 index=31 stage=roks
+330a00c2c5eef545d43414aee4721d42d3aefa8b
+======================== XTDDFT version information =======================
+commit 330a00c2c5eef545d43414aee4721d42d3aefa8b
+Author: dilandaer <88363781+dilandaer@users.noreply.github.com>
+Date:   Tue Dec 1 15:29:46 2026 +0800
+
+    Use physical state labels for SF-TDA-up transition properties
+
+Working tree: dirty (uncommitted changes)
+====================== current equipment information ======================
+CPU: Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz
+GPU (detected): unknown (unavailable or not detected)
+System memory (total): 250.95 GiB
+===========================================================================
+RUN {"name": "NV2", "family": "nv", "source": "NV center/model2_xsf_tda.out", "geometry": [["H", "-3.961619564918", "-0.942390837586", "-0.889981297095"], ["H", "-3.961619557520", "-0.299550996983", "1.261125053412"], ["H", "-3.961619560285", "1.241941832983", "-0.371143754190"], ["H", "-1.902211175407", "2.698163387298", "-0.371143708118"], ["H", "-1.902211180604", "-1.670501571255", "-2.151106181138"], ["H", "-1.902211168825", "-1.027661819074", "2.522249892064"], ["H", "0.157197252008", "4.154385055630", "-0.371143657179"], ["H", "0.157197255850", "-2.398612357543", "-3.412231171298"], ["H", "0.157197256922", "-1.755772698624", "3.783374824802"], ["H", "2.216605663189", "-2.483883513142", "-2.522249881112"], ["H", "2.216605631961", "-2.483883500005", "0.000000000000"], ["H", "2.216605663189", "-2.483883513142", "2.522249881112"], ["H", "2.216605663991", "-0.942390715224", "3.412231161932"], ["H", "1.610530576114", "3.640554137993", "-1.261124914477"], ["H", "1.610530557581", "1.456269660103", "-2.522333040696"], ["H", "2.216605663991", "-0.942390715224", "-3.412231161932"], ["H", "-3.961619557520", "-0.299550996983", "-1.261125053412"], ["H", "-3.961619564918", "-0.942390837586", "0.889981297095"], ["H", "-3.961619560285", "1.241941832983", "0.371143754190"], ["H", "-1.902211175407", "2.698163387298", "0.371143708118"], ["H", "-1.902211168825", "-1.027661819074", "-2.522249892064"], ["H", "-1.902211180604", "-1.670501571255", "2.151106181138"], ["H", "0.157197252008", "4.154385055630", "0.371143657179"], ["H", "0.157197256922", "-1.755772698624", "-3.783374824802"], ["H", "0.157197255850", "-2.398612357542", "3.412231171298"], ["H", "1.610530577595", "-2.912443279316", "-2.522249915256"], ["H", "1.610530558289", "-2.912539316699", "0.000000000000"], ["H", "1.610530577595", "-2.912443279316", "2.522249915256"], ["H", "1.610530578135", "-0.728110864152", "3.783374824660"], ["H", "2.216605668027", "3.426274225821", "-0.889981282181"], ["H", "2.216605635278", "1.241941749249", "-2.151106212226"], ["H", "1.610530578135", "-0.728110864152", "-3.783374824660"], ["C", "-3.598286254224", "0.728110675920", "1.261124673659"], ["N", "-1.686177676794", "-0.000100305061", "0.000000000016"], ["C", "-3.598286249693", "-1.456221339628", "0.000000000000"], ["C", "-1.538877845394", "-0.000000106854", "2.522249925070"], ["C", "-3.598286254224", "0.728110675920", "-1.261124673659"], ["C", "-1.538877842751", "2.184332560362", "1.261124862583"], ["C", "-2.081402052166", "0.716942594638", "1.241857350230"], ["H", "-1.902211145656", "0.513830970227", "3.412231154454"], ["C", "-2.081402052203", "0.716942594627", "-1.241857350176"], ["C", "0.014125706669", "2.188645334933", "1.256318504696"], ["H", "-3.961619603687", "-2.483883558421", "-0.000000000000"], ["H", "-3.961619603509", "1.241941778005", "2.151106257217"], ["H", "-3.961619603509", "1.241941778005", "-2.151106257217"], ["C", "-2.081401979182", "-1.434220831595", "0.000000000007"], ["H", "-1.902211145393", "2.698163377433", "2.151106251897"], ["C", "0.014140472521", "-0.006337233296", "2.523551355797"], ["C", "-1.538877842751", "2.184332560362", "-1.261124862583"], ["C", "0.520530603045", "1.456221681264", "-2.522249943156"], ["C", "-1.538877845393", "-0.000000106854", "-2.522249925070"], ["C", "0.559335736612", "1.517997960568", "-0.000000000018"], ["C", "0.520530552657", "3.640554120957", "-1.261124995652"], ["H", "-1.902211145656", "0.513830970227", "-3.412231154454"], ["C", "0.014125706641", "2.188645334968", "-1.256318504687"], ["H", "0.157197235594", "1.970052570344", "-3.412231149091"], ["H", "0.157197247365", "-0.214279902687", "-4.673356098553"], ["H", "0.157197246569", "4.154385052088", "-2.151106206187"], ["H", "-1.902211145393", "2.698163377433", "-2.151106251897"], ["C", "0.014140472527", "-0.006337233297", "-2.523551355800"], ["C", "2.070411936994", "1.469774662411", "-0.000000000005"], ["C", "0.520530603045", "1.456221681264", "2.522249943156"], ["H", "0.157197235594", "1.970052570344", "3.412231149091"], ["H", "0.157197247365", "-0.214279902687", "4.673356098553"], ["H", "0.157197246569", "4.154385052088", "2.151106206187"], ["H", "2.216605635278", "1.241941749249", "2.151106212226"], ["C", "-1.538877839699", "-2.184332457001", "1.261125058186"], ["C", "0.520530600630", "-2.912443369213", "0.000000000000"], ["C", "0.520530545971", "-2.912443354298", "2.522249850838"], ["C", "-1.538877839699", "-2.184332457001", "-1.261125058186"], ["C", "0.559279739052", "-0.758991876550", "1.314528101229"], ["H", "-1.902211146034", "-3.211994347443", "-1.261124900526"], ["C", "0.014089259297", "-2.182293989963", "1.267262517741"], ["H", "-1.902211146034", "-3.211994347443", "1.261124900526"], ["C", "0.014089259311", "-2.182293989961", "-1.267262517742"], ["C", "2.070379005825", "-0.734917721280", "1.272864402484"], ["H", "0.157197246910", "-3.940105148147", "2.522249888812"], ["H", "0.157197246910", "-3.940105148147", "-2.522249888812"], ["H", "0.157197236147", "-3.940105143828", "0.000000000000"], ["C", "0.520530552657", "3.640554120957", "1.261124995652"], ["C", "2.579938944874", "2.912443308181", "0.000000000000"], ["H", "2.216605668027", "3.426274225821", "0.889981282181"], ["H", "3.669938991629", "2.912443305320", "0.000000000000"], ["C", "0.559279739083", "-0.758991876562", "-1.314528101251"], ["C", "2.579938957643", "-1.456221649383", "-2.522249883010"], ["C", "0.520530545971", "-2.912443354298", "-2.522249850838"], ["C", "2.579939042462", "-1.456221677028", "-0.000000000000"], ["C", "0.520530544168", "-0.728110771520", "-3.783374857956"], ["C", "2.579939034686", "0.728110843396", "-1.261124966522"], ["C", "2.070379005847", "-0.734917721282", "-1.272864402489"], ["H", "3.669938972324", "0.728110820249", "-1.261124928921"], ["H", "3.669938989024", "-1.456221649721", "-2.522249887025"], ["H", "3.669938970591", "-1.456221638004", "0.000000000000"], ["C", "0.520530544168", "-0.728110771520", "3.783374857956"], ["C", "2.579938957643", "-1.456221649383", "2.522249883010"], ["H", "3.669938989024", "-1.456221649721", "2.522249887025"], ["C", "2.579939034686", "0.728110843396", "1.261124966522"], ["H", "3.669938972324", "0.728110820249", "1.261124928921"], ["H", "1.610530557581", "1.456269660103", "2.522333040696"], ["H", "1.610530576114", "3.640554137993", "1.261124914477"]], "charge": -1, "spin": 2, "roots": 7, "archived_roks_energy_ha": null} roks Python 3.12.8 PySCF 2.15.1 LibXC 7.1.2 threads 12
+#INFO: **** input file is /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/run.py ****
+"""Recalculate the paper's spin-free and spin-orbit results from archived geometries."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+from time import monotonic
+
+import numpy as np
+import pyscf
+from pyscf import dft, gto, lib, scf, tddft
+
+from XTDDFT.XTDDFT.sf_tda_up import SF_TDA_up
+from XTDDFT.XTDDFT.soc.si_driver import SI_driver
+from XTDDFT.XTDDFT.soc.x2c_somf import get_soDKH1_somf
+from XTDDFT.XTDDFT.xsf_tda_down import XSF_TDA_down
+from XTDDFT.XTDDFT.xtda import XTDA
+from XTDDFT.utils.backend import _asnumpy, set_backend
+from XTDDFT.utils.unit import eV2cm_1, ha2eV
+
+ROOT = Path(__file__).resolve().parent
+KERNELS = {"ALDA0": 0, "MCOL": 1}
+START = monotonic()
+
+
+@contextmanager
+def timed(label):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        print(f"STAGE {label}: {monotonic()-start:.2f} s", flush=True)
+
+
+def save_npz(path, **arrays):
+    pending = path.with_suffix(".pending.npz")
+    np.savez(pending, **arrays)
+    pending.replace(path)
+
+
+def rdks(spec, *, conventional=False):
+    family = spec["family"]
+    heavy = family in {"atomic", "diatomic", "octahedral"}
+    basis = "ANO-RCC-VTZP" if heavy else "cc-pvtz"
+    if family == "nv":
+        basis = "cc-pvdz"
+    if spec["name"] in {"BH", "HSiF", "HSiCl"}:
+        basis = {element: "cc-pvtz" if element=="H" else "cc-pcvtz"
+                 for element, *_ in spec["geometry"]}
+    spin = 0 if conventional else spec["spin"]
+    symmetry = not (conventional and family == "carbonyl")
+    geometry = "\n".join(" ".join(row) for row in spec["geometry"])
+    mol = gto.M(atom=geometry, unit="Angstrom", charge=spec["charge"], spin=spin,
+                symmetry=symmetry, basis=basis, verbose=4)
+    mf = (dft.RKS if conventional else dft.ROKS)(mol, xc="pbe0" if heavy else "b3lyp")
+    if heavy:
+        mf = scf.sfx2c(mf)
+    if family == "nv":
+        mf = mf.density_fit()
+        mf.grids.level = 4
+    mf.max_memory = int(os.environ.get("PYSCF_MAX_MEMORY", "16000"))
+    return mf
+
+
+def reference(spec, path, restore=False, conventional=False):
+    mf = rdks(spec, conventional=conventional)
+    mf.chkfile = str(path)
+    if restore:
+        mf.__dict__.update(lib.chkfile.load(str(path),"scf"))
+        mf.converged = True
+        return mf
+    mf.max_cycle = 200
+    mf.conv_tol = 1e-9
+    mf.kernel()
+    if not mf.converged:
+        density = mf.make_rdm1()
+        retry = mf.newton()
+        retry.max_cycle = 100
+        retry.kernel(dm0=density)
+        mf = retry
+    if not mf.converged:
+        raise RuntimeError("SCF failed to converge")
+    mo, _, stable, _ = mf.stability(return_status=True)
+    if not stable:
+        mf.kernel(dm0=mf.make_rdm1(mo, mf.mo_occ))
+        _, _, stable, _ = mf.stability(return_status=True, tol=1e-7, nroots=5)
+    if not (mf.converged and stable):
+        raise RuntimeError("Reference failed internal stability checks")
+    order = np.argsort(-mf.mo_occ, kind="stable")
+    mf.mo_coeff = mf.mo_coeff[:,order]
+    mf.mo_energy = mf.mo_energy[order]
+    mf.mo_occ = mf.mo_occ[order]
+    lib.chkfile.dump(str(path),"scf",dict(mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ,
+                                         mo_energy=mf.mo_energy, e_tot=mf.e_tot))
+    print("REFERENCE", mf.e_tot, "archived", spec["archived_roks_energy_ha"], flush=True)
+    return mf
+
+
+def packed_spin_flip(solver):
+    v = _asnumpy(solver.v)
+    dim = solver.nc*solver.nv + solver.nc*solver.no + solver.no*solver.nv
+    n = solver.no
+    oo = (_asnumpy(solver.vects) @ v[dim:]).reshape(n,n,-1)
+    diag = np.einsum("iik->ik",oo)
+    off = oo - np.einsum("ik,ij->ijk",diag,np.eye(n))
+    return np.vstack((v[:dim],off.reshape(n*n,-1),diag))
+
+
+def root_state(energy, vectors, count=None):
+    return list(zip(energy[:count],vectors.T[:count]))
+
+
+def verify(solver, roots):
+    if len(solver.e) != roots or not np.asarray(_asnumpy(solver.converged)).all():
+        raise RuntimeError(f"{type(solver).__name__} did not converge all {roots} requested roots")
+
+
+def response(spec, mf, out, use_gpu=False):
+    roots = spec["roots"]
+    family = spec["family"]
+    heavy = family in {"atomic","diatomic","octahedral"}
+    if use_gpu:
+        import cupy as cp
+        import gpu4pyscf.dft as gdft
+        free, total = cp.cuda.runtime.memGetInfo()
+        print("GPU memory free/total",free,total,flush=True)
+        set_backend("gpu")
+        gpu_mf = gdft.ROKS(mf.mol, xc=mf.xc).density_fit(auxbasis=mf.with_df.auxbasis)
+        gpu_mf.grids.level = mf.grids.level
+        for attr in ("mo_coeff","mo_occ","mo_energy"):
+            setattr(gpu_mf,attr,cp.asarray(getattr(mf,attr)))
+        gpu_mf.converged = True
+        gpu_mf.e_tot = mf.e_tot
+        gpu_mf.max_memory = mf.max_memory
+        mf = gpu_mf
+    backend = "gpu" if use_gpu else "cpu"
+    if family != "diradical":
+        with timed("XTDA"):
+            td = XTDA(mf, davidson_backend=backend,
+                      davidson_matvec_batch_size=2 if family=="nv" else None)
+            if family == "carbonyl":
+                td.kernel(nstates=roots, init_space=td.init_guess(roots+8))
+            else:
+                td.kernel(nstates=roots)
+            verify(td,roots)
+            spin_conserving = dict(so_e=_asnumpy(td.e),so_v=_asnumpy(td.v))
+    else:
+        spin_conserving = dict(so_e=np.zeros(0),so_v=np.zeros((0,0)))
+    for label in (["MCOL"] if family=="nv" else list(KERNELS)):
+        method = KERNELS[label]
+        with timed(label+" XSF-TDA"):
+            options = {"delta_a_diag_method": "df", "davidson_matvec_batch_size": 2} if family=="nv" else {}
+            xsf = XSF_TDA_down(mf,method=method,SA=3,collinear_samples=20,
+                               davidson_backend=backend,**options)
+            xsf.kernel(nstates=roots, remove=True)
+            verify(xsf,roots)
+        up = dict(sp_e=np.zeros(0),sp_v=np.zeros((0,0)))
+        if heavy:
+            with timed(label+" SF-TDA-up"):
+                td_up = SF_TDA_up(mf,method=method,collinear_samples=20)
+                td_up.kernel(nstates=roots)
+                verify(td_up,roots)
+                up = dict(sp_e=_asnumpy(td_up.e),sp_v=_asnumpy(td_up.v))
+        save_npz(out/f"{label}-response.npz",sm_e=_asnumpy(xsf.e),sm_v=packed_spin_flip(xsf),
+                 backend=backend, **spin_conserving, **up)
+
+
+def mo_soc(mf, spec):
+    relativistic = spec["family"] in {"atomic","diatomic","octahedral"}
+    with timed("AO SOC"):
+        workers = min(lib.num_threads(),6)
+        ao = get_soDKH1_somf(mf,mf.mol,lib.param.LIGHT_SPEED,
+                            iop="x2c" if relativistic else "bp", use_1c=True,
+                            include_mf2e=True, mf2e_impl="block-par", nproc=workers, backend="cpu")
+    with timed("AO to MO SOC"):
+        c = np.asfortranarray(mf.mo_coeff)
+        return np.stack([c.T @ a @ c for a in ao])
+
+
+def solve_si(mf, mo, states, path):
+    with timed(path.stem+" SOC-SI"):
+        si = SI_driver(mf=mf,S=mf.mol.spin/2,Vso=mo,states=states,cal_osc=False,backend="cpu")
+        h = np.asarray(si.make_heff())
+        np.testing.assert_allclose(h,h.conj().T,atol=1e-10,rtol=0)
+        es, vec = np.linalg.eigh(h)
+        labels = np.array([si.cal_pos(i) for i in range(si.dim_hso)])
+        save_npz(path, hso_ha=si.hso, heff_ha=h, energy_ha=es, energy_ev=es*ha2eV,
+                 vector=vec,state_labels_S_M_index_igs=labels)
+        print("SOC levels (eV relative to lowest)",(es-es[0])*ha2eV,flush=True)
+        for i, left in enumerate(labels):
+            if left[1] != -left[0]:
+                continue
+            li = np.where((labels[:,0]==left[0])&(labels[:,2]==left[2])&(labels[:,3]==left[3]))[0]
+            for j,right in enumerate(labels):
+                if j<i or right[1] != -right[0]:
+                    continue
+                ri = np.where((labels[:,0]==right[0])&(labels[:,2]==right[2])&(labels[:,3]==right[3]))[0]
+                print("SOCC [S,M,index,reference]",left.tolist(),right.tolist(),
+                      np.linalg.norm(np.asarray(si.hso)[np.ix_(li,ri)])*ha2eV*eV2cm_1,flush=True)
+
+
+def soc(spec,mf,out):
+    mo=mo_soc(mf,spec)
+    if spec["family"]=="nv":
+        save_npz(out/"SOC-integrals.npz", vso_mo_ha=mo)
+    for label in (["MCOL"] if spec["family"]=="nv" else list(KERNELS)):
+        with np.load(out/f"{label}-response.npz") as v:
+            count=3 if spec["family"]=="nv" else None
+            states={channel:root_state(v[tag+"_e"],v[tag+"_v"],count)
+                    for tag,channel in (("sm","|S->"),("so","|So>"),("sp","|S+>"))}
+            solve_si(mf,mo,states,out/f"{label}-soc.npz")
+            if spec["family"]=="nv":
+                nc=int(np.count_nonzero(mf.mo_occ==2))
+                nv=int(np.count_nonzero(mf.mo_occ==0))
+                states["|So>"]=[(e,np.r_[x[:-nc*nv],-x[-nc*nv:]]) for e,x in states["|So>"]]
+                solve_si(mf,mo,states,out/"MCOL-soc-old-CV1.npz")
+
+
+def conventional_tda(spec,out):
+    with timed("RKS"):
+        mf=reference(spec,out/"RKS.chk",conventional=True)
+    roots=5 if spec["family"]=="diradical" else spec["roots"]
+    states={"|S->":[]}
+    for singlet,label in ((True,"|So>"),(False,"|S+>")):
+        with timed("RKS TDA "+label):
+            td=tddft.TDA(mf)
+            td.singlet=singlet
+            td.max_cycle=200
+            td.nstates=roots
+            td.positive_eig_threshold=-np.inf if spec["family"]=="diradical" else 1e-3
+            td.kernel()
+            if len(td.e)!=roots or not all(td.converged):
+                print("Retrying conventional TDA with a larger initial subspace",flush=True)
+                td.kernel(x0=td.init_guess(mf, nstates=roots+8))
+            if len(td.e)!=roots or not all(td.converged):
+                raise RuntimeError(f"Conventional TDA {label} did not converge all roots")
+            td.analyze()
+            vectors=np.column_stack([x.ravel()/np.linalg.norm(x) for x,_ in td.xy])
+            save_npz(out/("RKS-"+("singlet" if singlet else "triplet")+".npz"),
+                     energy_ha=td.e, vectors=vectors)
+            states[label]=root_state(td.e,vectors)
+    solve_si(mf,mo_soc(mf,spec),states,out/"RKS-TDA-soc.npz")
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("index",type=int)
+    ap.add_argument("stage",choices=["all","roks","response","soc","tda"])
+    ap.add_argument("--gpu",action="store_true")
+    args=ap.parse_args()
+    lib.num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK","2")))
+    spec=json.loads((ROOT/"inputs.json").read_text())[args.index]
+    out=ROOT/"results"/spec["name"]
+    out.mkdir(parents=True,exist_ok=True)
+    print("RUN",json.dumps(spec),args.stage,"Python",platform.python_version(),
+          "PySCF",pyscf.__version__,"LibXC",dft.libxc.__version__,"threads",lib.num_threads(),flush=True)
+    checkpoint=out/"ROKS.chk"
+    if args.stage in ("all","roks"):
+        with timed("ROKS"):
+            mf=reference(spec,checkpoint)
+    elif args.stage!="tda":
+        mf=reference(spec,checkpoint,restore=True)
+    if args.stage in ("all","response"):
+        response(spec,mf,out,use_gpu=args.gpu)
+    if args.stage in ("all","soc"):
+        soc(spec,mf,out)
+    if args.stage=="tda":
+        conventional_tda(spec,out)
+    print("COMPLETE",args.stage,spec["name"],"wall_seconds",monotonic()-START,flush=True)
+
+
+if __name__=="__main__":
+    main()
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='cu285', release='4.18.0-553.153.1.kos5_8.x86_64', version='#1 SMP Mon Aug 10 17:03:16 CST 2026', machine='x86_64')  Threads 12
+Python 3.12.8 | packaged by Anaconda, Inc. | (main, Dec 11 2024, 16:31:09) [GCC 11.2.0]
+numpy 2.3.5  scipy 1.18.1  h5py 3.16.0
+Date: Wed Dec  2 13:21:48 2026
+PySCF version 2.15.1
+PySCF path  /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.venv/lib/python3.12/site-packages/pyscf
+
+[ENV] PYSCF_MAX_MEMORY 24576
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 100
+[INPUT] num. electrons = 302
+[INPUT] charge = -1
+[INPUT] spin (= nelec alpha-beta = 2S) = 2
+[INPUT] symmetry True subgroup None
+[INPUT] Mole.unit = Angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 H     -3.961619564918  -0.942390837586  -0.889981297095 AA   -7.486375987414  -1.780860585337  -1.681820907495 Bohr   0.0
+[INPUT]  2 H     -3.961619557520  -0.299550996983   1.261125053412 AA   -7.486375973433  -0.566069344638   2.383180959776 Bohr   0.0
+[INPUT]  3 H     -3.961619560285   1.241941832983  -0.371143754190 AA   -7.486375978659   2.346929926978  -0.701360048262 Bohr   0.0
+[INPUT]  4 H     -1.902211175407   2.698163387298  -0.371143708118 AA   -3.594658152606   5.098789841322  -0.701359961199 Bohr   0.0
+[INPUT]  5 H     -1.902211180604  -1.670501571255  -2.151106181138 AA   -3.594658162427  -3.156790460328  -4.065001547210 Bohr   0.0
+[INPUT]  6 H     -1.902211168825  -1.027661819074   2.522249892064 AA   -3.594658140168  -1.941999386722   4.766361513715 Bohr   0.0
+[INPUT]  7 H      0.157197252008   4.154385055630  -0.371143657179 AA    0.297059753829   7.850649971127  -0.701359864938 Bohr   0.0
+[INPUT]  8 H      0.157197255850  -2.398612357543  -3.412231171298 AA    0.297059761090  -4.532720434754  -6.448182387457 Bohr   0.0
+[INPUT]  9 H      0.157197256922  -1.755772698624   3.783374824802 AA    0.297059763115  -3.317929537388   7.149542245450 Bohr   0.0
+[INPUT] 10 H      2.216605663189  -2.483883513142  -2.522249881112 AA    4.188777629587  -4.693859565161  -4.766361493018 Bohr   0.0
+[INPUT] 11 H      2.216605631961  -2.483883500005   0.000000000000 AA    4.188777570575  -4.693859540336   0.000000000000 Bohr   0.0
+[INPUT] 12 H      2.216605663189  -2.483883513142   2.522249881112 AA    4.188777629587  -4.693859565161   4.766361493018 Bohr   0.0
+[INPUT] 13 H      2.216605663991  -0.942390715224   3.412231161932 AA    4.188777631103  -1.780860354106   6.448182369758 Bohr   0.0
+[INPUT] 14 H      1.610530576114   3.640554137993  -1.261124914477 AA    3.043461704093   6.879650262459  -2.383180697227 Bohr   0.0
+[INPUT] 15 H      1.610530557581   1.456269660103  -2.522333040696 AA    3.043461669071   2.751950821108  -4.766518641857 Bohr   0.0
+[INPUT] 16 H      2.216605663991  -0.942390715224  -3.412231161932 AA    4.188777631103  -1.780860354106  -6.448182369758 Bohr   0.0
+[INPUT] 17 H     -3.961619557520  -0.299550996983  -1.261125053412 AA   -7.486375973433  -0.566069344638  -2.383180959776 Bohr   0.0
+[INPUT] 18 H     -3.961619564918  -0.942390837586   0.889981297095 AA   -7.486375987414  -1.780860585337   1.681820907495 Bohr   0.0
+[INPUT] 19 H     -3.961619560285   1.241941832983   0.371143754190 AA   -7.486375978659   2.346929926978   0.701360048262 Bohr   0.0
+[INPUT] 20 H     -1.902211175407   2.698163387298   0.371143708118 AA   -3.594658152606   5.098789841322   0.701359961199 Bohr   0.0
+[INPUT] 21 H     -1.902211168825  -1.027661819074  -2.522249892064 AA   -3.594658140168  -1.941999386722  -4.766361513715 Bohr   0.0
+[INPUT] 22 H     -1.902211180604  -1.670501571255   2.151106181138 AA   -3.594658162427  -3.156790460328   4.065001547210 Bohr   0.0
+[INPUT] 23 H      0.157197252008   4.154385055630   0.371143657179 AA    0.297059753829   7.850649971127   0.701359864938 Bohr   0.0
+[INPUT] 24 H      0.157197256922  -1.755772698624  -3.783374824802 AA    0.297059763115  -3.317929537388  -7.149542245450 Bohr   0.0
+[INPUT] 25 H      0.157197255850  -2.398612357542   3.412231171298 AA    0.297059761090  -4.532720434752   6.448182387457 Bohr   0.0
+[INPUT] 26 H      1.610530577595  -2.912443279316  -2.522249915256 AA    3.043461706892  -5.503720151237  -4.766361557541 Bohr   0.0
+[INPUT] 27 H      1.610530558289  -2.912539316699   0.000000000000 AA    3.043461670409  -5.503901635589   0.000000000000 Bohr   0.0
+[INPUT] 28 H      1.610530577595  -2.912443279316   2.522249915256 AA    3.043461706892  -5.503720151237   4.766361557541 Bohr   0.0
+[INPUT] 29 H      1.610530578135  -0.728110864152   3.783374824660 AA    3.043461707913  -1.375930121568   7.149542245182 Bohr   0.0
+[INPUT] 30 H      2.216605668027   3.426274225821  -0.889981282181 AA    4.188777638730   6.474719914458  -1.681820879311 Bohr   0.0
+[INPUT] 31 H      2.216605635278   1.241941749249  -2.151106212226 AA    4.188777576843   2.346929768744  -4.065001605958 Bohr   0.0
+[INPUT] 32 H      1.610530578135  -0.728110864152  -3.783374824660 AA    3.043461707913  -1.375930121568  -7.149542245182 Bohr   0.0
+[INPUT] 33 C     -3.598286254224   0.728110675920   1.261124673659 AA   -6.799775538270   1.375929765861   2.383180242147 Bohr   0.0
+[INPUT] 34 N     -1.686177676794  -0.000100305061   0.000000000016 AA   -3.186414006496  -0.000189549094   0.000000000030 Bohr   0.0
+[INPUT] 35 C     -3.598286249693  -1.456221339628   0.000000000000 AA   -6.799775529708  -2.751859508644   0.000000000000 Bohr   0.0
+[INPUT] 36 C     -1.538877845394  -0.000000106854   2.522249925070 AA   -2.908057666955  -0.000000201925   4.766361576087 Bohr   0.0
+[INPUT] 37 C     -3.598286254224   0.728110675920  -1.261124673659 AA   -6.799775538270   1.375929765861  -2.383180242147 Bohr   0.0
+[INPUT] 38 C     -1.538877842751   2.184332560362   1.261124862583 AA   -2.908057661961   4.127790304054   2.383180599162 Bohr   0.0
+[INPUT] 39 C     -2.081402052166   0.716942594638   1.241857350230 AA   -3.933279833701   1.354825150901   2.346770277713 Bohr   0.0
+[INPUT] 40 H     -1.902211145656   0.513830970227   3.412231154454 AA   -3.594658096385   0.970999808049   6.448182355627 Bohr   0.0
+[INPUT] 41 C     -2.081402052203   0.716942594627  -1.241857350176 AA   -3.933279833771   1.354825150880  -2.346770277611 Bohr   0.0
+[INPUT] 42 C      0.014125706669   2.188645334933   1.256318504696 AA    0.026693716920   4.135940266830   2.374097899099 Bohr   0.0
+[INPUT] 43 H     -3.961619603687  -2.483883558421   0.000000000000 AA   -7.486376060676  -4.693859650726   0.000000000000 Bohr   0.0
+[INPUT] 44 H     -3.961619603509   1.241941778005   2.151106257217 AA   -7.486376060340   2.346929823085   4.065001690978 Bohr   0.0
+[INPUT] 45 H     -3.961619603509   1.241941778005  -2.151106257217 AA   -7.486376060340   2.346929823085  -4.065001690978 Bohr   0.0
+[INPUT] 46 C     -2.081401979182  -1.434220831595   0.000000000007 AA   -3.933279695782  -2.710284573860   0.000000000013 Bohr   0.0
+[INPUT] 47 H     -1.902211145393   2.698163377433   2.151106251897 AA   -3.594658095888   5.098789822680   4.065001680925 Bohr   0.0
+[INPUT] 48 C      0.014140472521  -0.006337233296   2.523551355797 AA    0.026721620337  -0.011975635317   4.768820923731 Bohr   0.0
+[INPUT] 49 C     -1.538877842751   2.184332560362  -1.261124862583 AA   -2.908057661961   4.127790304054  -2.383180599162 Bohr   0.0
+[INPUT] 50 C      0.520530603045   1.456221681264  -2.522249943156 AA    0.983660279210   2.751860154243  -4.766361610265 Bohr   0.0
+[INPUT] 51 C     -1.538877845393  -0.000000106854  -2.522249925070 AA   -2.908057666954  -0.000000201925  -4.766361576087 Bohr   0.0
+[INPUT] 52 C      0.559335736612   1.517997960568  -0.000000000018 AA    1.056991353879   2.868600403122  -0.000000000034 Bohr   0.0
+[INPUT] 53 C      0.520530552657   3.640554120957  -1.261124995652 AA    0.983660183990   6.879650230265  -2.383180850626 Bohr   0.0
+[INPUT] 54 H     -1.902211145656   0.513830970227  -3.412231154454 AA   -3.594658096385   0.970999808049  -6.448182355627 Bohr   0.0
+[INPUT] 55 C      0.014125706641   2.188645334968  -1.256318504687 AA    0.026693716867   4.135940266896  -2.374097899082 Bohr   0.0
+[INPUT] 56 H      0.157197235594   1.970052570344  -3.412231149091 AA    0.297059722811   3.722859808946  -6.448182345492 Bohr   0.0
+[INPUT] 57 H      0.157197247365  -0.214279902687  -4.673356098553 AA    0.297059745055  -0.404930330077  -8.831363108831 Bohr   0.0
+[INPUT] 58 H      0.157197246569   4.154385052088  -2.151106206187 AA    0.297059743551   7.850649964433  -4.065001594546 Bohr   0.0
+[INPUT] 59 H     -1.902211145393   2.698163377433  -2.151106251897 AA   -3.594658095888   5.098789822680  -4.065001680925 Bohr   0.0
+[INPUT] 60 C      0.014140472527  -0.006337233297  -2.523551355800 AA    0.026721620348  -0.011975635319  -4.768820923737 Bohr   0.0
+[INPUT] 61 C      2.070411936994   1.469774662411  -0.000000000005 AA    3.912511525949   2.777471576782  -0.000000000009 Bohr   0.0
+[INPUT] 62 C      0.520530603045   1.456221681264   2.522249943156 AA    0.983660279210   2.751860154243   4.766361610265 Bohr   0.0
+[INPUT] 63 H      0.157197235594   1.970052570344   3.412231149091 AA    0.297059722811   3.722859808946   6.448182345492 Bohr   0.0
+[INPUT] 64 H      0.157197247365  -0.214279902687   4.673356098553 AA    0.297059745055  -0.404930330077   8.831363108831 Bohr   0.0
+[INPUT] 65 H      0.157197246569   4.154385052088   2.151106206187 AA    0.297059743551   7.850649964433   4.065001594546 Bohr   0.0
+[INPUT] 66 H      2.216605635278   1.241941749249   2.151106212226 AA    4.188777576843   2.346929768744   4.065001605958 Bohr   0.0
+[INPUT] 67 C     -1.538877839699  -2.184332457001   1.261125058186 AA   -2.908057656193  -4.127790108730   2.383180968798 Bohr   0.0
+[INPUT] 68 C      0.520530600630  -2.912443369213   0.000000000000 AA    0.983660274646  -5.503720321118   0.000000000000 Bohr   0.0
+[INPUT] 69 C      0.520530545971  -2.912443354298   2.522249850838 AA    0.983660171356  -5.503720292933   4.766361435809 Bohr   0.0
+[INPUT] 70 C     -1.538877839699  -2.184332457001  -1.261125058186 AA   -2.908057656193  -4.127790108730  -2.383180968798 Bohr   0.0
+[INPUT] 71 C      0.559279739052  -0.758991876550   1.314528101229 AA    1.056885533826  -1.434286777449   2.484098094367 Bohr   0.0
+[INPUT] 72 H     -1.902211146034  -3.211994347443  -1.261124900526 AA   -3.594658097099  -6.069789630318  -2.383180670863 Bohr   0.0
+[INPUT] 73 C      0.014089259297  -2.182293989963   1.267262517741 AA    0.026624841369  -4.123937964314   2.394779086457 Bohr   0.0
+[INPUT] 74 H     -1.902211146034  -3.211994347443   1.261124900526 AA   -3.594658097099  -6.069789630318   2.383180670863 Bohr   0.0
+[INPUT] 75 C      0.014089259311  -2.182293989961  -1.267262517742 AA    0.026624841396  -4.123937964311  -2.394779086459 Bohr   0.0
+[INPUT] 76 C      2.070379005825  -0.734917721280   1.272864402484 AA    3.912449295059  -1.388793217309   2.405365114403 Bohr   0.0
+[INPUT] 77 H      0.157197246910  -3.940105148147   2.522249888812 AA    0.297059744196  -7.445719631987   4.766361507569 Bohr   0.0
+[INPUT] 78 H      0.157197246910  -3.940105148147  -2.522249888812 AA    0.297059744196  -7.445719631987  -4.766361507569 Bohr   0.0
+[INPUT] 79 H      0.157197236147  -3.940105143828   0.000000000000 AA    0.297059723856  -7.445719623825   0.000000000000 Bohr   0.0
+[INPUT] 80 C      0.520530552657   3.640554120957   1.261124995652 AA    0.983660183990   6.879650230265   2.383180850626 Bohr   0.0
+[INPUT] 81 C      2.579938944874   2.912443308181   0.000000000000 AA    4.875378023911   5.503720205784   0.000000000000 Bohr   0.0
+[INPUT] 82 H      2.216605668027   3.426274225821   0.889981282181 AA    4.188777638730   6.474719914458   1.681820879311 Bohr   0.0
+[INPUT] 83 H      3.669938991629   2.912443305320   0.000000000000 AA    6.935179588041   5.503720200378   0.000000000000 Bohr   0.0
+[INPUT] 84 C      0.559279739083  -0.758991876562  -1.314528101251 AA    1.056885533885  -1.434286777472  -2.484098094409 Bohr   0.0
+[INPUT] 85 C      2.579938957643  -1.456221649383  -2.522249883010 AA    4.875378048041  -2.751860093996  -4.766361496605 Bohr   0.0
+[INPUT] 86 C      0.520530545971  -2.912443354298  -2.522249850838 AA    0.983660171356  -5.503720292933  -4.766361435809 Bohr   0.0
+[INPUT] 87 C      2.579939042462  -1.456221677028   0.000000000000 AA    4.875378208326  -2.751860146238   0.000000000000 Bohr   0.0
+[INPUT] 88 C      0.520530544168  -0.728110771520  -3.783374857956 AA    0.983660167948  -1.375929946519  -7.149542308102 Bohr   0.0
+[INPUT] 89 C      2.579939034686   0.728110843396  -1.261124966522 AA    4.875378193631   1.375930082345  -2.383180795578 Bohr   0.0
+[INPUT] 90 C      2.070379005847  -0.734917721282  -1.272864402489 AA    3.912449295100  -1.388793217312  -2.405365114412 Bohr   0.0
+[INPUT] 91 H      3.669938972324   0.728110820249  -1.261124928921 AA    6.935179551560   1.375930038603  -2.383180724522 Bohr   0.0
+[INPUT] 92 H      3.669938989024  -1.456221649721  -2.522249887025 AA    6.935179583119  -2.751860094635  -4.766361504192 Bohr   0.0
+[INPUT] 93 H      3.669938970591  -1.456221638004   0.000000000000 AA    6.935179548285  -2.751860072493   0.000000000000 Bohr   0.0
+[INPUT] 94 C      0.520530544168  -0.728110771520   3.783374857956 AA    0.983660167948  -1.375929946519   7.149542308102 Bohr   0.0
+[INPUT] 95 C      2.579938957643  -1.456221649383   2.522249883010 AA    4.875378048041  -2.751860093996   4.766361496605 Bohr   0.0
+[INPUT] 96 H      3.669938989024  -1.456221649721   2.522249887025 AA    6.935179583119  -2.751860094635   4.766361504192 Bohr   0.0
+[INPUT] 97 C      2.579939034686   0.728110843396   1.261124966522 AA    4.875378193631   1.375930082345   2.383180795578 Bohr   0.0
+[INPUT] 98 H      3.669938972324   0.728110820249   1.261124928921 AA    6.935179551560   1.375930038603   2.383180724522 Bohr   0.0
+[INPUT] 99 H      1.610530557581   1.456269660103   2.522333040696 AA    3.043461669071   2.751950821108   4.766518641857 Bohr   0.0
+[INPUT]100 H      1.610530576114   3.640554137993   1.261124914477 AA    3.043461704093   6.879650262459   2.383180697227 Bohr   0.0
+
+nuclear repulsion = 6289.76293727005
+point group symmetry = Cs
+symmetry origin: [-1.67888015e-03 -1.77424306e-05  1.30576969e-12]
+symmetry axis x: [ 8.72409391e-04 -9.99999619e-01 -2.13071319e-08]
+symmetry axis y: [ 9.99999619e-01  8.72409391e-04 -1.82775493e-10]
+symmetry axis z: [ 2.01363966e-10 -2.13069644e-08  1.00000000e+00]
+num. orbitals of irrep A' = 463
+num. orbitals of irrep A" = 397
+number of shells = 380
+number of NR pGTOs = 1460
+number of NR cGTOs = 860
+basis = cc-pvdz
+ecp = {}
+CPU time:         1.51
+
+
+******** <class 'pyscf.df.df_jk.DFSymAdaptedROKS'> ********
+method = DFSymAdaptedROKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 200
+direct_scf = False
+chkfile to save SCF result = /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/results/NV2/ROKS.chk
+max_memory 24576 MB (current use 141 MB)
+num. doubly occ = 150  num. singly occ = 2
+XC library pyscf.dft.libxc version 7.1.2
+    S. Lehtola, C. Steigemann, M. J. T. Oliveira, and M. A. L. Marques,  SoftwareX 7, 1–5 (2018)
+XC functionals = b3lyp
+    P. J. Stephens, F. J. Devlin, C. F. Chabalowski, and M. J. Frisch,  J. Phys. Chem. 98, 11623 (1994)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x147c9590f420>
+grids dens level: 4
+symmetrized grids: True
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x147c9590f2e0>
+small_rho_cutoff = 0
+Freeze 0 electrons in irreps []
+    302 free electrons in irreps A' A"
+Set gradient conv threshold to 3.16228e-05
+tot grids = 2086072
+******** <class 'pyscf.df.df.DF'> ********
+auxbasis = cc-pvdz-jkfit
+max_memory = 24576
+init E= -1585.72541169815
+HOMO (A") = -0.154395455102764  LUMO (A') = -0.0256966131668701
+cycle= 1 E= -1574.07277538456  delta_E= 11.7  |g|= 1.35  |ddm|= 8.11
+HOMO (A') = 0.215823154805056  LUMO (A') = 0.228669142302111
+cycle= 2 E= -1571.79598401153  delta_E= 2.28  |g|=  3.2  |ddm|= 12.9
+HOMO (A") = 0.0115090124225974  LUMO (A') = 0.151928595598833
+cycle= 3 E= -1574.32302775104  delta_E= -2.53  |g|= 1.02  |ddm|=   12
+HOMO (A') = 0.171022935831791  LUMO (A') = 0.072692220412252
+cycle= 4 E= -1574.11769135089  delta_E= 0.205  |g|= 0.823  |ddm|= 9.02
+HOMO (A") = 0.0457743654480138  LUMO (A') = 0.152488526615087
+cycle= 5 E= -1574.52587548205  delta_E= -0.408  |g|= 0.417  |ddm|= 9.01
+HOMO (A") = 0.0532403511278234  LUMO (A') = 0.153287462683497
+cycle= 6 E= -1574.54205008875  delta_E= -0.0162  |g|= 0.342  |ddm|= 0.197
+HOMO (A") = 0.0624255381766554  LUMO (A') = 0.154599347429382
+cycle= 7 E= -1574.55906408525  delta_E= -0.017  |g|= 0.222  |ddm|= 0.183
+HOMO (A') = 0.0735744408118872  LUMO (A') = 0.155437569184492
+cycle= 8 E= -1574.57058790786  delta_E= -0.0115  |g|= 0.0685  |ddm|= 0.237
+HOMO (A") = 0.0784507350012662  LUMO (A') = 0.156266042714894
+cycle= 9 E= -1574.57173478176  delta_E= -0.00115  |g|= 0.0118  |ddm|= 0.0865
+HOMO (A') = 0.0788070164091206  LUMO (A') = 0.155886665803597
+cycle= 10 E= -1574.57176778292  delta_E= -3.3e-05  |g|= 0.00439  |ddm|= 0.0201
+HOMO (A") = 0.0788382011952145  LUMO (A') = 0.15588801184047
+cycle= 11 E= -1574.57177262481  delta_E= -4.84e-06  |g|= 0.00101  |ddm|= 0.00614
+HOMO (A') = 0.0788520412992835  LUMO (A') = 0.155915004542189
+cycle= 12 E= -1574.57177284092  delta_E= -2.16e-07  |g|= 0.000441  |ddm|= 0.00145
+HOMO (A") = 0.0788750356853285  LUMO (A') = 0.155910969801616
+cycle= 13 E= -1574.57177288553  delta_E= -4.46e-08  |g|= 0.000135  |ddm|= 0.000662
+HOMO (A') = 0.0788653827503021  LUMO (A') = 0.155909842021225
+cycle= 14 E= -1574.57177288845  delta_E= -2.92e-09  |g|= 9.05e-05  |ddm|= 0.000292
+HOMO (A") = 0.0788687504223606  LUMO (A') = 0.155909643359119
+cycle= 15 E= -1574.5717728908  delta_E= -2.35e-09  |g|= 1.18e-05  |ddm|= 0.000131
+HOMO (A") = 0.0788685938244909  LUMO (A') = 0.155909742933941
+cycle= 16 E= -1574.57177289083  delta_E= -3.46e-11  |g|= 5.82e-06  |ddm|= 2.08e-05
+HOMO (A") = 0.0788692708626231  LUMO (A') = 0.155910108267794
+Extra cycle  E= -1574.57177289081  delta_E= 2.27e-11  |g|= 1.13e-05  |ddm|= 2.29e-05
+converged SCF energy = -1574.57177289081
+slurmstepd: error: *** JOB 4622696 ON cu285 CANCELLED AT 2026-12-03T01:21:56 DUE TO TIME LIMIT ***

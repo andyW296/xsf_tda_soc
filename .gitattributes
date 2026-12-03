@@ -1,2 +1,4 @@
 NV[[:space:]]center/model*/*.npz filter=lfs diff=lfs merge=lfs -text
 NV[[:space:]]center/model*/*.chk filter=lfs diff=lfs merge=lfs -text
+recalculation/**/*.npz filter=lfs diff=lfs merge=lfs -text
+recalculation/**/*.chk filter=lfs diff=lfs merge=lfs -text

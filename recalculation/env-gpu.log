@@ -1,0 +1,60 @@
+Collecting gpu4pyscf-cuda12x
+  Downloading gpu4pyscf_cuda12x-1.9.3-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (530 bytes)
+Downloading gpu4pyscf_cuda12x-1.9.3-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (99.2 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 99.2/99.2 MB 12.2 MB/s eta 0:00:00
+Installing collected packages: gpu4pyscf-cuda12x
+Successfully installed gpu4pyscf-cuda12x-1.9.3
+Collecting cupy-cuda12x<14
+  Downloading cupy_cuda12x-13.6.0-cp312-cp312-manylinux2014_x86_64.whl.metadata (2.4 kB)
+ERROR: Could not find a version that satisfies the requirement gpu4pyscf-libxc (from versions: none)
+ERROR: No matching distribution found for gpu4pyscf-libxc
+Collecting cupy-cuda12x<14
+  Using cached cupy_cuda12x-13.6.0-cp312-cp312-manylinux2014_x86_64.whl.metadata (2.4 kB)
+Collecting cutensor-cu12
+  Downloading cutensor_cu12-2.8.1-py3-none-manylinux2014_x86_64.whl.metadata (3.0 kB)
+Collecting numpy<2.6,>=1.22 (from cupy-cuda12x<14)
+  Downloading numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (6.6 kB)
+Collecting fastrlock>=0.5 (from cupy-cuda12x<14)
+  Downloading fastrlock-0.8.4-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl.metadata (9.8 kB)
+Downloading cupy_cuda12x-13.6.0-cp312-cp312-manylinux2014_x86_64.whl (112.9 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 112.9/112.9 MB 12.1 MB/s eta 0:00:00
+Downloading cutensor_cu12-2.8.1-py3-none-manylinux2014_x86_64.whl (306.6 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 306.6/306.6 MB 12.1 MB/s eta 0:00:00
+Downloading fastrlock-0.8.4-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl (63 kB)
+Downloading numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (15.7 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 15.7/15.7 MB 10.0 MB/s eta 0:00:00
+Installing collected packages: fastrlock, cutensor-cu12, numpy, cupy-cuda12x
+Successfully installed cupy-cuda12x-13.6.0 cutensor-cu12-2.8.1 fastrlock-0.8.4 numpy-2.5.5
+Collecting gpu4pyscf-libxc-cuda12x>=0.8.1
+  Downloading gpu4pyscf_libxc_cuda12x-0.9.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (202 bytes)
+Downloading gpu4pyscf_libxc_cuda12x-0.9.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (150.8 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 150.8/150.8 MB 12.1 MB/s eta 0:00:00
+Installing collected packages: gpu4pyscf-libxc-cuda12x
+Successfully installed gpu4pyscf-libxc-cuda12x-0.9.0
+WARNING: Target directory /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf already exists. Specify --upgrade to force replacement.
+Collecting geometric
+  Downloading geometric-1.1.1.tar.gz (392 kB)
+  Preparing metadata (setup.py): started
+  Preparing metadata (setup.py): finished with status 'done'
+Requirement already satisfied: numpy>=1.11 in ./.venv/lib/python3.12/site-packages (from geometric) (2.3.5)
+Collecting networkx (from geometric)
+  Downloading networkx-3.7-py3-none-any.whl.metadata (6.7 kB)
+Collecting six (from geometric)
+  Downloading six-1.17.0-py2.py3-none-any.whl.metadata (1.7 kB)
+Requirement already satisfied: scipy in ./.venv/lib/python3.12/site-packages (from geometric) (1.18.1)
+Downloading networkx-3.7-py3-none-any.whl (2.1 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.1/2.1 MB 13.7 MB/s eta 0:00:00
+Downloading six-1.17.0-py2.py3-none-any.whl (11 kB)
+Building wheels for collected packages: geometric
+  Building wheel for geometric (setup.py): started
+  Building wheel for geometric (setup.py): finished with status 'done'
+  Created wheel for geometric: filename=geometric-1.1.1-py3-none-any.whl size=408350 sha256=f1752de778acf5433e9b3571ef92b93bf4f56c224c18b32677737b33373c7d32
+  Stored in directory: /public/home/bnulizdtest/.cache/pip/wheels/e0/e4/26/f31cf16c0d7fa238c59215d5394d405c9749edf805e22232cf
+Successfully built geometric
+Installing collected packages: six, networkx, geometric
+Successfully installed geometric-1.1.1 networkx-3.7 six-1.17.0
+Collecting gpu4pyscf-libxc-cuda12x==0.9.0
+  Using cached gpu4pyscf_libxc_cuda12x-0.9.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (202 bytes)
+Using cached gpu4pyscf_libxc_cuda12x-0.9.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (150.8 MB)
+Installing collected packages: gpu4pyscf-libxc-cuda12x
+Successfully installed gpu4pyscf-libxc-cuda12x-0.9.0

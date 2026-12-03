@@ -4,11 +4,15 @@ Reference output data for spin–orbit coupling (SOC) calculations with the **X-
 
 The code that produced these results is available at: https://github.com/Quantum-Chemistry-Group-BNU/XTDDFT
 
+## December 2026 data update
+
+The benchmark output files below link to the latest recalculation results. The kernel-specific heavy-element files contain the SOC-SI blocks extracted from the full logs. The NV1 output contains the full MCOL rerun, and the NV2–4 outputs contain the corrected SOC-SI results from the archived response vectors. See [recalculation inputs, full logs, and matrices](./recalculation/) for provenance and reproduction details. The [previous version](https://github.com/andyW296/xsf_tda_soc/tree/63044c178b6707d86cd27de7ffb190463e4b0266) contains the original outputs.
+
 ## Contents
 
 | Directory | System | Files |
 |-----------|--------|-------|
-| [`atom P3/`](./atom%20P3) | Phosphorus atom (P) | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
+| [`atom P3/`](./atom%20P3) | Heavy p-block atoms and ions | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
 | [`Diatomic/`](./Diatomic) | Diatomic molecules | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
 | [`Octahedral/`](./Octahedral) | Octahedral complexes | `alda0_pbe0_x2c.out`, `mc_pbe0_x2c.out` |
 | [`Formaldehyd aceton BIA/`](./Formaldehyd%20aceton%20BIA) | Formaldehyde, acetone, BIA | `TDA_*.out` (TDA), `XSF_TDA_*.out` (XSF-TDA) |
@@ -27,7 +31,7 @@ The [state-matched TDA reruns](./diradical/tda_state_matched_20261116/) provide 
 
 ## Usage
 
-All files are plain-text calculation logs; open them with any text editor or parse them with your own scripts to extract excitation energies and SOC data.
+Output logs are plain text. The new NumPy arrays and PySCF checkpoints, along with the original NV inputs, use Git LFS. After cloning, run `git lfs pull` to retrieve the binary data.
 
 ## Citation
 

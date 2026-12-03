@@ -1,0 +1,56 @@
+diff --git a/__init__.py b/__init__.py
+index b07ad61..b51e9dc 100644
+--- a/__init__.py
++++ b/__init__.py
+@@ -5,26 +5,35 @@ import subprocess as _subprocess
+ import json as _json
+ import os as _os
+ import platform as _platform
++import re as _re
++
++
++# Git expands this placeholder when exporting a source archive.
++_ARCHIVE_COMMIT = "$Format:%H$"
+ 
+ 
+ def _git_version():
+     root = _Path(__file__).resolve().parent
+-    git = ["git", f"--git-dir={root / '.git'}", f"--work-tree={root}"]
+-    try:
+-        information = _subprocess.check_output(
+-            git + ["log", "-1", "--format=medium", "--no-abbrev-commit",
+-                   "--date=default", "--no-decorate", "--no-color", "--no-notes"],
+-            cwd=root, stderr=_subprocess.DEVNULL, text=True, timeout=2,
+-        ).rstrip()
+-        status = _subprocess.run(
+-            git + ["diff", "--quiet", "HEAD"], cwd=root,
+-            stderr=_subprocess.DEVNULL, timeout=2,
+-        )
+-        if status.returncode == 1:
+-            information += "\n\nWorking tree: dirty (uncommitted changes)"
+-        return information
+-    except (OSError, _subprocess.SubprocessError):
+-        return "Git version: unknown"
++    if (root / ".git").exists():
++        git = ["git", "-C", str(root)]
++        try:
++            information = _subprocess.check_output(
++                git + ["log", "-1", "--format=medium", "--no-abbrev-commit",
++                       "--date=default", "--no-decorate", "--no-color", "--no-notes"],
++                stderr=_subprocess.DEVNULL, text=True, timeout=2,
++            ).rstrip()
++            status = _subprocess.run(
++                git + ["diff", "--quiet", "HEAD"],
++                stderr=_subprocess.DEVNULL, timeout=2,
++            )
++            if status.returncode == 1:
++                information += "\n\nWorking tree: dirty (uncommitted changes)"
++            return information
++        except (OSError, _subprocess.SubprocessError):
++            pass
++    if _re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", _ARCHIVE_COMMIT):
++        return f"Git archive commit: {_ARCHIVE_COMMIT}"
++    return "Git commit unavailable (no readable checkout or embedded archive revision)"
+ 
+ 
+ def _command(*args):

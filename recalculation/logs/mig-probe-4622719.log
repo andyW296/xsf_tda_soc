@@ -1,0 +1,28 @@
+GPU 0: NVIDIA A100-SXM4-80GB (UUID: GPU-0d718672-7685-6bdf-8e55-e286cbfeb638)
+  MIG 2g.20gb     Device  0: (UUID: MIG-8caf11a8-7273-5c25-820b-947ada0b3f8f)
+Traceback (most recent call last):
+  File "<stdin>", line 1, in <module>
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/__init__.py", line 19, in <module>
+    from . import lib, grad, hessian, solvent, scf, dft, tdscf, nac
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/grad/__init__.py", line 1, in <module>
+    from gpu4pyscf.grad import rhf
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/grad/rhf.py", line 29, in <module>
+    from gpu4pyscf.df import int3c2e_bdiv
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/df/__init__.py", line 16, in <module>
+    from .df import DF
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/df/df.py", line 32, in <module>
+    from gpu4pyscf.df import df_jk
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/df/df_jk.py", line 29, in <module>
+    from gpu4pyscf.dft import rks, uks, numint, gks
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/dft/__init__.py", line 1, in <module>
+    from . import rks
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/dft/rks.py", line 20, in <module>
+    from gpu4pyscf.dft import numint, gen_grid
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/dft/numint.py", line 31, in <module>
+    from gpu4pyscf.dft import xc_deriv, libxc
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/dft/libxc.py", line 35, in <module>
+    _libxc = load_library('libxc', path='gpu4pyscf/lib/deps/lib')
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.gpu/gpu4pyscf/lib/utils.py", line 47, in load_library
+    raise OSError(f'Unable to load {libname}')
+OSError: Unable to load libxc

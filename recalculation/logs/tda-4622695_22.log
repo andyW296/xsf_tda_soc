@@ -1,0 +1,1615 @@
+SLURM job 4622708 2026-12-02T13:10:55+08:00 index=22 stage=tda
+330a00c2c5eef545d43414aee4721d42d3aefa8b
+======================== XTDDFT version information =======================
+commit 330a00c2c5eef545d43414aee4721d42d3aefa8b
+Author: dilandaer <88363781+dilandaer@users.noreply.github.com>
+Date:   Tue Dec 1 15:29:46 2026 +0800
+
+    Use physical state labels for SF-TDA-up transition properties
+
+Working tree: dirty (uncommitted changes)
+====================== current equipment information ======================
+CPU: Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz
+GPU (detected): unknown (unavailable or not detected)
+System memory (total): 250.95 GiB
+===========================================================================
+RUN {"name": "BIA", "family": "carbonyl", "source": "Formaldehyd aceton BIA/XSF_TDA_BIA.out", "geometry": [["C", "0.693217919200", "-0.346528598400", "0.000000000000"], ["C", "-0.693217919200", "0.346528598400", "0.000000000000"], ["C", "1.894844643900", "0.563326452600", "0.000000000000"], ["C", "-1.894844643900", "-0.563326452600", "0.000000000000"], ["O", "0.753470171100", "-1.559834185600", "0.000000000000"], ["O", "-0.753470171100", "1.559834185600", "0.000000000000"], ["H", "2.814351667000", "-0.035126639300", "0.000000000000"], ["H", "-2.814351667000", "0.035126639300", "0.000000000000"], ["H", "1.865587175600", "1.226352324800", "-0.879649008100"], ["H", "1.865587175600", "1.226352324800", "0.879649008100"], ["H", "-1.865587175600", "-1.226352324800", "-0.879649008100"], ["H", "-1.865587175600", "-1.226352324800", "0.879649008100"]], "charge": 0, "spin": 2, "roots": 20, "archived_roks_energy_ha": -306.510406385192, "conventional_tda_source": "Formaldehyd aceton BIA/TDA_BIA.out"} tda Python 3.12.8 PySCF 2.15.1 LibXC 7.1.2 threads 6
+#INFO: **** input file is /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/run.py ****
+"""Recalculate the paper's spin-free and spin-orbit results from archived geometries."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+from time import monotonic
+
+import numpy as np
+import pyscf
+from pyscf import dft, gto, lib, scf, tddft
+
+from XTDDFT.XTDDFT.sf_tda_up import SF_TDA_up
+from XTDDFT.XTDDFT.soc.si_driver import SI_driver
+from XTDDFT.XTDDFT.soc.x2c_somf import get_soDKH1_somf
+from XTDDFT.XTDDFT.xsf_tda_down import XSF_TDA_down
+from XTDDFT.XTDDFT.xtda import XTDA
+from XTDDFT.utils.backend import _asnumpy, set_backend
+from XTDDFT.utils.unit import eV2cm_1, ha2eV
+
+ROOT = Path(__file__).resolve().parent
+KERNELS = {"ALDA0": 0, "MCOL": 1}
+START = monotonic()
+
+
+@contextmanager
+def timed(label):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        print(f"STAGE {label}: {monotonic()-start:.2f} s", flush=True)
+
+
+def save_npz(path, **arrays):
+    pending = path.with_suffix(".pending.npz")
+    np.savez(pending, **arrays)
+    pending.replace(path)
+
+
+def rdks(spec, *, conventional=False):
+    family = spec["family"]
+    heavy = family in {"atomic", "diatomic", "octahedral"}
+    basis = "ANO-RCC-VTZP" if heavy else "cc-pvtz"
+    if family == "nv":
+        basis = "cc-pvdz"
+    if spec["name"] in {"BH", "HSiF", "HSiCl"}:
+        basis = {element: "cc-pvtz" if element=="H" else "cc-pcvtz"
+                 for element, *_ in spec["geometry"]}
+    spin = 0 if conventional else spec["spin"]
+    symmetry = not (conventional and family == "carbonyl")
+    geometry = "\n".join(" ".join(row) for row in spec["geometry"])
+    mol = gto.M(atom=geometry, unit="Angstrom", charge=spec["charge"], spin=spin,
+                symmetry=symmetry, basis=basis, verbose=4)
+    mf = (dft.RKS if conventional else dft.ROKS)(mol, xc="pbe0" if heavy else "b3lyp")
+    if heavy:
+        mf = scf.sfx2c(mf)
+    if family == "nv":
+        mf = mf.density_fit()
+        mf.grids.level = 4
+    mf.max_memory = int(os.environ.get("PYSCF_MAX_MEMORY", "16000"))
+    return mf
+
+
+def reference(spec, path, restore=False, conventional=False):
+    mf = rdks(spec, conventional=conventional)
+    mf.chkfile = str(path)
+    if restore:
+        mf.__dict__.update(lib.chkfile.load(str(path),"scf"))
+        mf.converged = True
+        return mf
+    mf.max_cycle = 200
+    mf.conv_tol = 1e-9
+    mf.kernel()
+    if not mf.converged:
+        density = mf.make_rdm1()
+        retry = mf.newton()
+        retry.max_cycle = 100
+        retry.kernel(dm0=density)
+        mf = retry
+    if not mf.converged:
+        raise RuntimeError("SCF failed to converge")
+    mo, _, stable, _ = mf.stability(return_status=True)
+    if not stable:
+        mf.kernel(dm0=mf.make_rdm1(mo, mf.mo_occ))
+        _, _, stable, _ = mf.stability(return_status=True, tol=1e-7, nroots=5)
+    if not (mf.converged and stable):
+        raise RuntimeError("Reference failed internal stability checks")
+    order = np.argsort(-mf.mo_occ, kind="stable")
+    mf.mo_coeff = mf.mo_coeff[:,order]
+    mf.mo_energy = mf.mo_energy[order]
+    mf.mo_occ = mf.mo_occ[order]
+    lib.chkfile.dump(str(path),"scf",dict(mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ,
+                                         mo_energy=mf.mo_energy, e_tot=mf.e_tot))
+    print("REFERENCE", mf.e_tot, "archived", spec["archived_roks_energy_ha"], flush=True)
+    return mf
+
+
+def packed_spin_flip(solver):
+    v = _asnumpy(solver.v)
+    dim = solver.nc*solver.nv + solver.nc*solver.no + solver.no*solver.nv
+    n = solver.no
+    oo = (_asnumpy(solver.vects) @ v[dim:]).reshape(n,n,-1)
+    diag = np.einsum("iik->ik",oo)
+    off = oo - np.einsum("ik,ij->ijk",diag,np.eye(n))
+    return np.vstack((v[:dim],off.reshape(n*n,-1),diag))
+
+
+def root_state(energy, vectors, count=None):
+    return list(zip(energy[:count],vectors.T[:count]))
+
+
+def verify(solver, roots):
+    if len(solver.e) != roots or not np.asarray(_asnumpy(solver.converged)).all():
+        raise RuntimeError(f"{type(solver).__name__} did not converge all {roots} requested roots")
+
+
+def response(spec, mf, out, use_gpu=False):
+    roots = spec["roots"]
+    family = spec["family"]
+    heavy = family in {"atomic","diatomic","octahedral"}
+    if use_gpu:
+        import cupy as cp
+        import gpu4pyscf.dft as gdft
+        free, total = cp.cuda.runtime.memGetInfo()
+        print("GPU memory free/total",free,total,flush=True)
+        set_backend("gpu")
+        gpu_mf = gdft.ROKS(mf.mol, xc=mf.xc).density_fit(auxbasis=mf.with_df.auxbasis)
+        gpu_mf.grids.level = mf.grids.level
+        for attr in ("mo_coeff","mo_occ","mo_energy"):
+            setattr(gpu_mf,attr,cp.asarray(getattr(mf,attr)))
+        gpu_mf.converged = True
+        gpu_mf.e_tot = mf.e_tot
+        gpu_mf.max_memory = mf.max_memory
+        mf = gpu_mf
+    backend = "gpu" if use_gpu else "cpu"
+    if family != "diradical":
+        with timed("XTDA"):
+            td = XTDA(mf, davidson_backend=backend,
+                      davidson_matvec_batch_size=2 if family=="nv" else None)
+            if family == "carbonyl":
+                td.kernel(nstates=roots, init_space=td.init_guess(roots+8))
+            else:
+                td.kernel(nstates=roots)
+            verify(td,roots)
+            spin_conserving = dict(so_e=_asnumpy(td.e),so_v=_asnumpy(td.v))
+    else:
+        spin_conserving = dict(so_e=np.zeros(0),so_v=np.zeros((0,0)))
+    for label in (["MCOL"] if family=="nv" else list(KERNELS)):
+        method = KERNELS[label]
+        with timed(label+" XSF-TDA"):
+            options = {"delta_a_diag_method": "df", "davidson_matvec_batch_size": 2} if family=="nv" else {}
+            xsf = XSF_TDA_down(mf,method=method,SA=3,collinear_samples=20,
+                               davidson_backend=backend,**options)
+            xsf.kernel(nstates=roots, remove=True)
+            verify(xsf,roots)
+        up = dict(sp_e=np.zeros(0),sp_v=np.zeros((0,0)))
+        if heavy:
+            with timed(label+" SF-TDA-up"):
+                td_up = SF_TDA_up(mf,method=method,collinear_samples=20)
+                td_up.kernel(nstates=roots)
+                verify(td_up,roots)
+                up = dict(sp_e=_asnumpy(td_up.e),sp_v=_asnumpy(td_up.v))
+        save_npz(out/f"{label}-response.npz",sm_e=_asnumpy(xsf.e),sm_v=packed_spin_flip(xsf),
+                 backend=backend, **spin_conserving, **up)
+
+
+def mo_soc(mf, spec):
+    relativistic = spec["family"] in {"atomic","diatomic","octahedral"}
+    with timed("AO SOC"):
+        workers = min(lib.num_threads(),6)
+        ao = get_soDKH1_somf(mf,mf.mol,lib.param.LIGHT_SPEED,
+                            iop="x2c" if relativistic else "bp", use_1c=True,
+                            include_mf2e=True, mf2e_impl="block-par", nproc=workers, backend="cpu")
+    with timed("AO to MO SOC"):
+        c = np.asfortranarray(mf.mo_coeff)
+        return np.stack([c.T @ a @ c for a in ao])
+
+
+def solve_si(mf, mo, states, path):
+    with timed(path.stem+" SOC-SI"):
+        si = SI_driver(mf=mf,S=mf.mol.spin/2,Vso=mo,states=states,cal_osc=False,backend="cpu")
+        h = np.asarray(si.make_heff())
+        np.testing.assert_allclose(h,h.conj().T,atol=1e-10,rtol=0)
+        es, vec = np.linalg.eigh(h)
+        labels = np.array([si.cal_pos(i) for i in range(si.dim_hso)])
+        save_npz(path, hso_ha=si.hso, heff_ha=h, energy_ha=es, energy_ev=es*ha2eV,
+                 vector=vec,state_labels_S_M_index_igs=labels)
+        print("SOC levels (eV relative to lowest)",(es-es[0])*ha2eV,flush=True)
+        for i, left in enumerate(labels):
+            if left[1] != -left[0]:
+                continue
+            li = np.where((labels[:,0]==left[0])&(labels[:,2]==left[2])&(labels[:,3]==left[3]))[0]
+            for j,right in enumerate(labels):
+                if j<i or right[1] != -right[0]:
+                    continue
+                ri = np.where((labels[:,0]==right[0])&(labels[:,2]==right[2])&(labels[:,3]==right[3]))[0]
+                print("SOCC [S,M,index,reference]",left.tolist(),right.tolist(),
+                      np.linalg.norm(np.asarray(si.hso)[np.ix_(li,ri)])*ha2eV*eV2cm_1,flush=True)
+
+
+def soc(spec,mf,out):
+    mo=mo_soc(mf,spec)
+    if spec["family"]=="nv":
+        save_npz(out/"SOC-integrals.npz", vso_mo_ha=mo)
+    for label in (["MCOL"] if spec["family"]=="nv" else list(KERNELS)):
+        with np.load(out/f"{label}-response.npz") as v:
+            count=3 if spec["family"]=="nv" else None
+            states={channel:root_state(v[tag+"_e"],v[tag+"_v"],count)
+                    for tag,channel in (("sm","|S->"),("so","|So>"),("sp","|S+>"))}
+            solve_si(mf,mo,states,out/f"{label}-soc.npz")
+            if spec["family"]=="nv":
+                nc=int(np.count_nonzero(mf.mo_occ==2))
+                nv=int(np.count_nonzero(mf.mo_occ==0))
+                states["|So>"]=[(e,np.r_[x[:-nc*nv],-x[-nc*nv:]]) for e,x in states["|So>"]]
+                solve_si(mf,mo,states,out/"MCOL-soc-old-CV1.npz")
+
+
+def conventional_tda(spec,out):
+    with timed("RKS"):
+        mf=reference(spec,out/"RKS.chk",conventional=True)
+    roots=5 if spec["family"]=="diradical" else spec["roots"]
+    states={"|S->":[]}
+    for singlet,label in ((True,"|So>"),(False,"|S+>")):
+        with timed("RKS TDA "+label):
+            td=tddft.TDA(mf)
+            td.singlet=singlet
+            td.max_cycle=200
+            td.positive_eig_threshold=-np.inf if spec["family"]=="diradical" else 1e-3
+            td.kernel(nstates=roots)
+            if len(td.e)!=roots or not all(td.converged):
+                raise RuntimeError(f"Conventional TDA {label} did not converge all roots")
+            td.analyze()
+            vectors=np.column_stack([x.ravel()/np.linalg.norm(x) for x,_ in td.xy])
+            save_npz(out/("RKS-"+("singlet" if singlet else "triplet")+".npz"),
+                     energy_ha=td.e, vectors=vectors)
+            states[label]=root_state(td.e,vectors)
+    solve_si(mf,mo_soc(mf,spec),states,out/"RKS-TDA-soc.npz")
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("index",type=int)
+    ap.add_argument("stage",choices=["all","roks","response","soc","tda"])
+    ap.add_argument("--gpu",action="store_true")
+    args=ap.parse_args()
+    lib.num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK","2")))
+    spec=json.loads((ROOT/"inputs.json").read_text())[args.index]
+    out=ROOT/"results"/spec["name"]
+    out.mkdir(parents=True,exist_ok=True)
+    print("RUN",json.dumps(spec),args.stage,"Python",platform.python_version(),
+          "PySCF",pyscf.__version__,"LibXC",dft.libxc.__version__,"threads",lib.num_threads(),flush=True)
+    checkpoint=out/"ROKS.chk"
+    if args.stage in ("all","roks"):
+        with timed("ROKS"):
+            mf=reference(spec,checkpoint)
+    elif args.stage!="tda":
+        mf=reference(spec,checkpoint,restore=True)
+    if args.stage in ("all","response"):
+        response(spec,mf,out,use_gpu=args.gpu)
+    if args.stage in ("all","soc"):
+        soc(spec,mf,out)
+    if args.stage=="tda":
+        conventional_tda(spec,out)
+    print("COMPLETE",args.stage,spec["name"],"wall_seconds",monotonic()-START,flush=True)
+
+
+if __name__=="__main__":
+    main()
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='cu057', release='4.18.0-553.153.1.kos5_8.x86_64', version='#1 SMP Mon Aug 10 17:03:16 CST 2026', machine='x86_64')  Threads 6
+Python 3.12.8 | packaged by Anaconda, Inc. | (main, Dec 11 2024, 16:31:09) [GCC 11.2.0]
+numpy 2.3.5  scipy 1.18.1  h5py 3.16.0
+Date: Wed Dec  2 13:10:58 2026
+PySCF version 2.15.1
+PySCF path  /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.venv/lib/python3.12/site-packages/pyscf
+
+[ENV] PYSCF_MAX_MEMORY 18432
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 12
+[INPUT] num. electrons = 46
+[INPUT] charge = 0
+[INPUT] spin (= nelec alpha-beta = 2S) = 0
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = Angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 C      0.693217919200  -0.346528598400   0.000000000000 AA    1.309992011929  -0.654844145305   0.000000000000 Bohr   0.0
+[INPUT]  2 C     -0.693217919200   0.346528598400   0.000000000000 AA   -1.309992011929   0.654844145305   0.000000000000 Bohr   0.0
+[INPUT]  3 C      1.894844643900   0.563326452600   0.000000000000 AA    3.580737425570   1.064532714137   0.000000000000 Bohr   0.0
+[INPUT]  4 C     -1.894844643900  -0.563326452600   0.000000000000 AA   -3.580737425570  -1.064532714137   0.000000000000 Bohr   0.0
+[INPUT]  5 O      0.753470171100  -1.559834185600   0.000000000000 AA    1.423852266408  -2.947659410518   0.000000000000 Bohr   0.0
+[INPUT]  6 O     -0.753470171100   1.559834185600   0.000000000000 AA   -1.423852266408   2.947659410518   0.000000000000 Bohr   0.0
+[INPUT]  7 H      2.814351667000  -0.035126639300   0.000000000000 AA    5.318353868843  -0.066379727953   0.000000000000 Bohr   0.0
+[INPUT]  8 H     -2.814351667000   0.035126639300   0.000000000000 AA   -5.318353868843   0.066379727953   0.000000000000 Bohr   0.0
+[INPUT]  9 H      1.865587175600   1.226352324800  -0.879649008100 AA    3.525448823385   2.317470026096  -1.662295711054 Bohr   0.0
+[INPUT] 10 H      1.865587175600   1.226352324800   0.879649008100 AA    3.525448823385   2.317470026096   1.662295711054 Bohr   0.0
+[INPUT] 11 H     -1.865587175600  -1.226352324800  -0.879649008100 AA   -3.525448823385  -2.317470026096  -1.662295711054 Bohr   0.0
+[INPUT] 12 H     -1.865587175600  -1.226352324800   0.879649008100 AA   -3.525448823385  -2.317470026096   1.662295711054 Bohr   0.0
+
+nuclear repulsion = 225.404396196832
+number of shells = 90
+number of NR pGTOs = 348
+number of NR cGTOs = 264
+basis = cc-pvtz
+ecp = {}
+CPU time:         1.40
+
+
+******** <class 'pyscf.dft.rks.RKS'> ********
+method = RKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 200
+direct_scf = True
+direct_scf_tol = 1e-13
+chkfile to save SCF result = /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/results/BIA/RKS.chk
+max_memory 18432 MB (current use 126 MB)
+XC library pyscf.dft.libxc version 7.1.2
+    S. Lehtola, C. Steigemann, M. J. T. Oliveira, and M. A. L. Marques,  SoftwareX 7, 1–5 (2018)
+XC functionals = b3lyp
+    P. J. Stephens, F. J. Devlin, C. F. Chabalowski, and M. J. Frisch,  J. Phys. Chem. 98, 11623 (1994)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x1483e0b1b420>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x1483e0b1b2e0>
+small_rho_cutoff = 0
+Set gradient conv threshold to 3.16228e-05
+Initial guess from minao.
+tot grids = 143488
+init E= -307.132852952434
+  HOMO = -0.306885606876497  LUMO = -0.164014277127176  gap/eV = 3.88773
+cycle= 1 E= -306.333180504922  delta_E=  0.8  |g|= 1.17  |ddm|= 2.44
+  HOMO = -0.114184234391836  LUMO = -0.0256738405818364  gap/eV = 2.40849
+cycle= 2 E= -305.261030950816  delta_E= 1.07  |g|= 2.66  |ddm|= 3.61
+  HOMO = -0.23209531206159  LUMO = -0.0808309968606888  gap/eV = 4.11611
+cycle= 3 E= -306.584436145837  delta_E= -1.32  |g|= 0.194  |ddm|= 2.75
+  HOMO = -0.260648270549034  LUMO = -0.105375720210564  gap/eV = 4.22518
+cycle= 4 E= -306.591715839809  delta_E= -0.00728  |g|= 0.099  |ddm|= 0.231
+  HOMO = -0.255185478752926  LUMO = -0.0984677998297023  gap/eV = 4.26451
+cycle= 5 E= -306.59390762052  delta_E= -0.00219  |g|= 0.0152  |ddm|= 0.0533
+  HOMO = -0.253725676100203  LUMO = -0.0962842732148044  gap/eV = 4.28420
+cycle= 6 E= -306.593952679165  delta_E= -4.51e-05  |g|= 0.00517  |ddm|= 0.0123
+  HOMO = -0.254378797652315  LUMO = -0.0968435972042663  gap/eV = 4.28675
+cycle= 7 E= -306.593957880806  delta_E= -5.2e-06  |g|= 0.00103  |ddm|= 0.00659
+  HOMO = -0.254420898317166  LUMO = -0.096839610939675  gap/eV = 4.28801
+cycle= 8 E= -306.59395807731  delta_E= -1.97e-07  |g|= 0.000126  |ddm|= 0.00102
+  HOMO = -0.254424751674277  LUMO = -0.0968392006355323  gap/eV = 4.28812
+cycle= 9 E= -306.593958080539  delta_E= -3.23e-09  |g|= 2.63e-05  |ddm|= 0.000154
+  HOMO = -0.254424603637577  LUMO = -0.0968384565991833  gap/eV = 4.28814
+cycle= 10 E= -306.593958080686  delta_E= -1.47e-10  |g|= 4.17e-06  |ddm|= 2.15e-05
+  HOMO = -0.254425179778247  LUMO = -0.0968386718894134  gap/eV = 4.28815
+Extra cycle  E= -306.593958080676  delta_E= 9.66e-12  |g|= 8.99e-06  |ddm|= 9.85e-06
+converged SCF energy = -306.593958080676
+rhf_internal: lowest eigs of H = [0.42700942 0.69085999 0.90179768]
+<class 'pyscf.dft.rks.RKS'> wavefunction is stable in the internal stability analysis
+REFERENCE -306.5939580806762 archived -306.510406385192
+STAGE RKS: 212.45 s
+Overwritten attributes  positive_eig_threshold  of <class 'pyscf.tdscf.rks.TDA'>
+
+
+******** <class 'pyscf.tdscf.rks.TDA'> for <class 'pyscf.dft.rks.RKS'> ********
+nstates = 3 singlet
+deg_eia_thresh = 1.000e-03
+wfnsym = None
+conv_tol = 1e-05
+eigh lindep = 1e-12
+eigh level_shift = 0
+eigh max_cycle = 200
+chkfile = /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/results/BIA/RKS.chk
+max_memory 18432 MB (current use 5075 MB)
+
+
+Excitation energies (eV)
+[2.71318316 4.49664692 6.09579579 6.88154346 6.95484193 7.25508447
+ 7.43036228 7.65993668 7.75783473 7.84290763 8.00154119 8.50203859
+ 8.53145887 8.65012475 8.72354903 8.80544079 8.88194744 9.27629377
+ 9.48323205 9.54282629]
+
+** Singlet excitation energies and oscillator strengths **
+Excited State   1:      2.71318 eV    456.97 nm  f=0.0000
+      23 -> 24        0.70395
+Excited State   2:      4.49665 eV    275.73 nm  f=0.0000
+      22 -> 24        0.68472
+      23 -> 25        0.16724
+Excited State   3:      6.09580 eV    203.39 nm  f=0.0000
+      22 -> 24       -0.16913
+      23 -> 25        0.68370
+Excited State   4:      6.88154 eV    180.17 nm  f=0.0003
+      19 -> 24       -0.69955
+Excited State   5:      6.95484 eV    178.27 nm  f=0.0000
+      23 -> 26       -0.70254
+Excited State   6:      7.25508 eV    170.89 nm  f=0.0000
+      14 -> 24       -0.10471
+      20 -> 24        0.67648
+      21 -> 25        0.12063
+Excited State   7:      7.43036 eV    166.86 nm  f=0.0807
+      21 -> 24        0.40439
+      23 -> 27       -0.56058
+Excited State   8:      7.65994 eV    161.86 nm  f=0.0002
+      17 -> 24       -0.69527
+      22 -> 25        0.10116
+Excited State   9:      7.75783 eV    159.82 nm  f=0.1537
+      16 -> 24       -0.28879
+      20 -> 25        0.11840
+      21 -> 24        0.46131
+      23 -> 27        0.41498
+Excited State  10:      7.84291 eV    158.08 nm  f=0.0000
+      18 -> 24        0.70264
+Excited State  11:      8.00154 eV    154.95 nm  f=0.0018
+      17 -> 24       -0.10147
+      22 -> 25       -0.68313
+Excited State  12:      8.50204 eV    145.83 nm  f=0.0879
+      16 -> 24       -0.61783
+      20 -> 25       -0.14971
+      21 -> 24       -0.22067
+      22 -> 26       -0.11392
+Excited State  13:      8.53146 eV    145.33 nm  f=0.0043
+      23 -> 28       -0.70378
+Excited State  14:      8.65012 eV    143.33 nm  f=0.0805
+      23 -> 29       -0.69481
+Excited State  15:      8.72355 eV    142.13 nm  f=0.0000
+      23 -> 30       -0.70112
+Excited State  16:      8.80544 eV    140.80 nm  f=0.0000
+      15 -> 24       -0.69538
+Excited State  17:      8.88195 eV    139.59 nm  f=0.0553
+      20 -> 25       -0.10322
+      22 -> 26        0.68053
+Excited State  18:      9.27629 eV    133.66 nm  f=0.0000
+      23 -> 31        0.70273
+Excited State  19:      9.48323 eV    130.74 nm  f=0.0000
+      14 -> 24        0.35554
+      21 -> 25        0.32232
+      22 -> 27       -0.51255
+Excited State  20:      9.54283 eV    129.92 nm  f=0.0000
+      14 -> 24        0.46152
+      21 -> 25        0.22261
+      22 -> 27        0.46817
+
+** Transition electric dipole moments (AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1        -0.0000     -0.0000      0.0269      0.0007      0.0000
+  2         0.0000      0.0000      0.0000      0.0000      0.0000
+  3         0.0000      0.0000     -0.0000      0.0000      0.0000
+  4         0.0000      0.0000      0.0438      0.0019      0.0003
+  5        -0.0000      0.0000     -0.0000      0.0000      0.0000
+  6         0.0000     -0.0000      0.0000      0.0000      0.0000
+  7         0.3676     -0.5552     -0.0000      0.4433      0.0807
+  8        -0.0000     -0.0000      0.0286      0.0008      0.0002
+  9        -0.4063     -0.8022      0.0000      0.8087      0.1537
+ 10         0.0000      0.0000      0.0000      0.0000      0.0000
+ 11         0.0000      0.0000     -0.0957      0.0092      0.0018
+ 12        -0.6068      0.2321     -0.0000      0.4221      0.0879
+ 13         0.0000     -0.0000     -0.1437      0.0206      0.0043
+ 14        -0.5912      0.1739     -0.0000      0.3798      0.0805
+ 15         0.0000      0.0000     -0.0000      0.0000      0.0000
+ 16         0.0000     -0.0000      0.0000      0.0000      0.0000
+ 17         0.2130      0.4568     -0.0000      0.2540      0.0553
+ 18         0.0000      0.0000     -0.0000      0.0000      0.0000
+ 19         0.0000      0.0000      0.0000      0.0000      0.0000
+ 20        -0.0000      0.0000     -0.0000      0.0000      0.0000
+
+** Transition velocity dipole moments (imaginary part, AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1        -0.0000      0.0000      0.0230      0.0005      0.0036
+  2         0.0000      0.0000      0.0000      0.0000      0.0000
+  3         0.0000      0.0000      0.0000      0.0000      0.0000
+  4         0.0000     -0.0000     -0.0072      0.0001      0.0001
+  5        -0.0000      0.0000      0.0000      0.0000      0.0000
+  6         0.0000      0.0000      0.0000      0.0000      0.0000
+  7         0.0872      0.0204     -0.0000      0.0080      0.0196
+  8        -0.0000      0.0000     -0.0080      0.0001      0.0002
+  9        -0.1082      0.0066      0.0000      0.0118      0.0275
+ 10         0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 11         0.0000      0.0000      0.0185      0.0003      0.0008
+ 12        -0.1224     -0.0671     -0.0000      0.0195      0.0416
+ 13         0.0000      0.0000     -0.0188      0.0004      0.0008
+ 14        -0.1174      0.0145     -0.0000      0.0140      0.0293
+ 15         0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 16        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 17         0.0945      0.0822     -0.0000      0.0157      0.0321
+ 18         0.0000      0.0000     -0.0000      0.0000      0.0000
+ 19         0.0000     -0.0000      0.0000      0.0000      0.0000
+ 20        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+
+** Transition magnetic dipole moments (imaginary part, AU) **
+state          X           Y           Z
+  1        -0.0000      0.0000      0.0000
+  2         0.2809     -1.1595     -0.0000
+  3        -0.1003     -1.0031     -0.0000
+  4        -0.0000     -0.0000     -0.0000
+  5        -0.0000      0.0000     -0.7993
+  6         0.0000      0.0000      0.1560
+  7        -0.0000      0.0000     -0.0000
+  8         0.0000      0.0000     -0.0000
+  9        -0.0000     -0.0000      0.0000
+ 10        -0.3758     -0.2103      0.0000
+ 11         0.0000      0.0000     -0.0000
+ 12        -0.0000      0.0000     -0.0000
+ 13         0.0000      0.0000     -0.0000
+ 14         0.0000     -0.0000     -0.0000
+ 15         0.0000     -0.0000      0.4768
+ 16         1.2555     -0.1627      0.0000
+ 17         0.0000      0.0000      0.0000
+ 18        -0.1326      0.1418      0.0000
+ 19        -0.0000     -0.0000     -0.2603
+ 20         0.0000      0.0000     -0.2652
+STAGE RKS TDA |So>: 450.05 s
+
+
+******** <class 'pyscf.tdscf.rks.TDA'> for <class 'pyscf.dft.rks.RKS'> ********
+nstates = 3 triplet
+deg_eia_thresh = 1.000e-03
+wfnsym = None
+conv_tol = 1e-05
+eigh lindep = 1e-12
+eigh level_shift = 0
+eigh max_cycle = 200
+chkfile = /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/results/BIA/RKS.chk
+max_memory 18432 MB (current use 5239 MB)
+
+
+Excitation energies (eV)
+[2.14552632 3.89980527 4.99990915 5.50683599 5.89872636 6.54077231
+ 6.84921394 7.10045543 7.45659195 7.61263119 7.7064794  7.78756969
+ 8.11988862 8.15660267 8.45238979 8.48224884 8.62282561 8.74596418
+ 9.13116944 9.21652439]
+
+** Triplet excitation energies and oscillator strengths **
+Excited State   1:      2.14553 eV    577.87 nm  f=0.0000
+      23 -> 24       -0.70110
+Excited State   2:      3.89981 eV    317.92 nm  f=0.0000
+      22 -> 24       -0.66719
+      23 -> 25       -0.22444
+Excited State   3:      4.99991 eV    247.97 nm  f=0.0000
+      16 -> 24       -0.14588
+      20 -> 25        0.13972
+      21 -> 24       -0.66899
+Excited State   4:      5.50684 eV    225.15 nm  f=0.0000
+      14 -> 24        0.20012
+      20 -> 24        0.64384
+      21 -> 25       -0.19669
+Excited State   5:      5.89873 eV    210.19 nm  f=0.0000
+      22 -> 24        0.22494
+      23 -> 25       -0.66564
+Excited State   6:      6.54077 eV    189.56 nm  f=0.0000
+      13 -> 24        0.13053
+      17 -> 24        0.17233
+      19 -> 24       -0.64542
+      22 -> 25        0.17355
+Excited State   7:      6.84921 eV    181.02 nm  f=0.0000
+      23 -> 26        0.70437
+Excited State   8:      7.10046 eV    174.61 nm  f=0.0000
+      15 -> 25        0.11072
+      17 -> 24       -0.66883
+      19 -> 24       -0.18562
+Excited State   9:      7.45659 eV    166.27 nm  f=0.0000
+      23 -> 27       -0.70429
+Excited State  10:      7.61263 eV    162.87 nm  f=0.0000
+      15 -> 24       -0.32676
+      17 -> 25        0.12068
+      18 -> 24       -0.60534
+Excited State  11:      7.70648 eV    160.88 nm  f=0.0000
+      19 -> 24       -0.19134
+      22 -> 25       -0.66540
+Excited State  12:      7.78757 eV    159.21 nm  f=0.0000
+      16 -> 24        0.68177
+      21 -> 24       -0.16250
+Excited State  13:      8.11989 eV    152.69 nm  f=0.0000
+      15 -> 24        0.57647
+      17 -> 25       -0.15563
+      18 -> 24       -0.35722
+Excited State  14:      8.15660 eV    152.00 nm  f=0.0000
+      14 -> 24       -0.56697
+      16 -> 25        0.14477
+      20 -> 24        0.27752
+      21 -> 25        0.27593
+Excited State  15:      8.45239 eV    146.69 nm  f=0.0000
+      23 -> 28        0.70375
+Excited State  16:      8.48225 eV    146.17 nm  f=0.0000
+      23 -> 29       -0.69843
+Excited State  17:      8.62283 eV    143.79 nm  f=0.0000
+      23 -> 30       -0.69837
+Excited State  18:      8.74596 eV    141.76 nm  f=0.0000
+      22 -> 26        0.69546
+Excited State  19:      9.13117 eV    135.78 nm  f=0.0000
+      13 -> 24       -0.67399
+      22 -> 25        0.11992
+Excited State  20:      9.21652 eV    134.52 nm  f=0.0000
+      23 -> 31        0.69945
+
+** Transition electric dipole moments (AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1         0.0000      0.0000      0.0000      0.0000      0.0000
+  2         0.0000      0.0000      0.0000      0.0000      0.0000
+  3         0.0000      0.0000      0.0000      0.0000      0.0000
+  4         0.0000      0.0000      0.0000      0.0000      0.0000
+  5         0.0000      0.0000      0.0000      0.0000      0.0000
+  6         0.0000      0.0000      0.0000      0.0000      0.0000
+  7         0.0000      0.0000      0.0000      0.0000      0.0000
+  8         0.0000      0.0000      0.0000      0.0000      0.0000
+  9         0.0000      0.0000      0.0000      0.0000      0.0000
+ 10         0.0000      0.0000      0.0000      0.0000      0.0000
+ 11         0.0000      0.0000      0.0000      0.0000      0.0000
+ 12         0.0000      0.0000      0.0000      0.0000      0.0000
+ 13         0.0000      0.0000      0.0000      0.0000      0.0000
+ 14         0.0000      0.0000      0.0000      0.0000      0.0000
+ 15         0.0000      0.0000      0.0000      0.0000      0.0000
+ 16         0.0000      0.0000      0.0000      0.0000      0.0000
+ 17         0.0000      0.0000      0.0000      0.0000      0.0000
+ 18         0.0000      0.0000      0.0000      0.0000      0.0000
+ 19         0.0000      0.0000      0.0000      0.0000      0.0000
+ 20         0.0000      0.0000      0.0000      0.0000      0.0000
+
+** Transition velocity dipole moments (imaginary part, AU) **
+state          X           Y           Z        Dip. S.      Osc.
+  1        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  2        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  3        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  4        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  5        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  6        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  7        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  8        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+  9        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 10        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 11        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 12        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 13        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 14        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 15        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 16        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 17        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 18        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 19        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+ 20        -0.0000     -0.0000     -0.0000      0.0000      0.0000
+
+** Transition magnetic dipole moments (imaginary part, AU) **
+state          X           Y           Z
+  1        -0.0000     -0.0000     -0.0000
+  2        -0.0000     -0.0000     -0.0000
+  3        -0.0000     -0.0000     -0.0000
+  4        -0.0000     -0.0000     -0.0000
+  5        -0.0000     -0.0000     -0.0000
+  6        -0.0000     -0.0000     -0.0000
+  7        -0.0000     -0.0000     -0.0000
+  8        -0.0000     -0.0000     -0.0000
+  9        -0.0000     -0.0000     -0.0000
+ 10        -0.0000     -0.0000     -0.0000
+ 11        -0.0000     -0.0000     -0.0000
+ 12        -0.0000     -0.0000     -0.0000
+ 13        -0.0000     -0.0000     -0.0000
+ 14        -0.0000     -0.0000     -0.0000
+ 15        -0.0000     -0.0000     -0.0000
+ 16        -0.0000     -0.0000     -0.0000
+ 17        -0.0000     -0.0000     -0.0000
+ 18        -0.0000     -0.0000     -0.0000
+ 19        -0.0000     -0.0000     -0.0000
+ 20        -0.0000     -0.0000     -0.0000
+STAGE RKS TDA |S+>: 394.95 s
+2026-12-02 13:28:36.240 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:744 - Begin to generate Vso
+2026-12-02 13:28:36.241 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:775 - get_soDKH1_somf with iop=bp, SOMF=True, mf2e_impl=block-par->block-par, nproc=6, use_1c=True, (nb,nc)=(264, 264)
+2026-12-02 13:28:36.288 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:824 - mf2e thread control (block-par): temporarily set pyscf/lib threads 6 -> 1
+2026-12-02 13:28:36.289 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:685 - block-par setup: processes=3, tasks=3, blocks=3, max_block_ao=24, use_1c=True
+2026-12-02 13:28:36.410 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 1/3 tasks finished in 0.12s
+2026-12-02 13:28:36.690 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 2/3 tasks finished in 0.40s
+2026-12-02 13:28:36.712 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:704 - block-par progress: 3/3 tasks finished in 0.42s
+2026-12-02 13:28:36.720 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_fso2e_block_par:708 - block-par finalize: assembling fso2e from accumulated Gso blocks
+2026-12-02 13:28:36.736 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:858 - mf2e timing (block-par, nproc=6): total=0.45s
+2026-12-02 13:28:36.742 +08:00 | INFO     | XTDDFT.XTDDFT.soc.x2c_somf:get_soDKH1_somf:889 - End of generating Vso, cost time=0.50s
+STAGE AO SOC: 0.50 s
+STAGE AO to MO SOC: 0.01 s
+2026-12-02 13:28:36.753 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:284 - Slice of orbitals:
+2026-12-02 13:28:36.753 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:285 - slc slice(0, 23, 1) length: 23
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:286 - slo slice(23, 23, 1) length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:287 - slv slice(23, 264, 1) length: 241
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:305 - Slice of |S-⟩ is
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:306 - |S-⟩ CV(1):   Slice slice(0, 5543, 1), length: 5543
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:307 - |S-⟩ CO(1):   Slice slice(5543, 5543, 1), length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:308 - |S-⟩ OV(1):   Slice slice(5543, 5543, 1), length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:309 - |S-⟩ O1O2(1): Slice slice(5543, 5543, 1), length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:310 - |S-⟩ O1O1(1): Slice slice(5543, 5543, 1), length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:317 - Slice of |So⟩ is
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:318 - |So⟩ CV(0):   Slice slice(0, 5543, 1), length: 5543
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:319 - |So⟩ CO(0):   Slice slice(5543, 5543, 1), length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:320 - |So⟩ OV(0):   Slice slice(5543, 5543, 1), length: 0
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:321 - |So⟩ CV(1):   Slice slice(5543, 11086, 1), length: 5543
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:323 - Slice of |S+⟩ is
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:325 - |S+⟩ CV(1):                           length: 5543
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:cal_dims:338 - Interaction among 0 |S-⟩, 1 |GS⟩, 20 |So⟩, 20 |S+⟩.
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:407 - ==================== Begin to make heff ====================
+2026-12-02 13:28:36.754 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:408 - dim of Heff = 81
+2026-12-02 13:28:37.148 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 9% -- finish 332/3321
+2026-12-02 13:28:37.649 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 19% -- finish 664/3321
+2026-12-02 13:28:38.195 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 29% -- finish 996/3321
+2026-12-02 13:28:38.778 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 39% -- finish 1328/3321
+2026-12-02 13:28:39.141 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 49% -- finish 1660/3321
+2026-12-02 13:28:39.305 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 59% -- finish 1992/3321
+2026-12-02 13:28:39.476 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 69% -- finish 2324/3321
+2026-12-02 13:28:39.658 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 79% -- finish 2656/3321
+2026-12-02 13:28:39.854 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 89% -- finish 2988/3321
+2026-12-02 13:28:40.079 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 99% -- finish 3320/3321
+2026-12-02 13:28:40.080 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:456 - 100% -- finish 3321/3321
+2026-12-02 13:28:40.080 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:475 - Norm(Hso-Hso.dagger)=0.00e+00
+2026-12-02 13:28:40.080 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:476 - Norm(Heff-Heff.dagger)=0.00e+00
+2026-12-02 13:28:40.080 +08:00 | INFO     | XTDDFT.XTDDFT.soc.si_driver:make_heff:478 - End of contructing heff, cost time 3.33s
+SOC levels (eV relative to lowest) [0.         2.14554561 2.14554809 2.14555149 2.71319828 3.89981676
+ 3.89981985 3.89985894 4.49664667 4.99994018 4.99994361 4.99994812
+ 5.50688847 5.50689148 5.50689811 5.89876271 5.89876575 5.89876704
+ 6.09583475 6.54080694 6.54082366 6.54082535 6.84925479 6.8492548
+ 6.84925486 6.8815871  6.95488272 7.10046698 7.10050808 7.10051143
+ 7.2551192  7.43042246 7.45663273 7.45663275 7.45663285 7.61267374
+ 7.61267479 7.61268454 7.65998168 7.70649705 7.70651457 7.7065162
+ 7.75790513 7.78761124 7.78761714 7.78762201 7.84294267 8.0015846
+ 8.11993078 8.11993504 8.11994193 8.15665137 8.15665999 8.1566611
+ 8.4524256  8.45242577 8.45242887 8.48228617 8.48229223 8.48229429
+ 8.50208548 8.531503   8.62286585 8.62286587 8.62286605 8.65016661
+ 8.72358909 8.74600494 8.74600498 8.74600498 8.80549182 8.88198741
+ 9.13121796 9.13121913 9.13123081 9.21656541 9.21656552 9.21656564
+ 9.2763349  9.48327582 9.54287139]
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 0.0, 1.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 0.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 0.0, 0.0] 4.1376388961493604e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 1.0, 0.0] 82.69694554541805
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 2.0, 0.0] 7.479879431774988e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 3.0, 0.0] 0.47382266019985336
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 4.0, 0.0] 36.5882939480332
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 5.0, 0.0] 3.4390595111381183e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 6.0, 0.0] 3.5322646186141937
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 7.0, 0.0] 7.536340788675678e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 8.0, 0.0] 5.405933475754049e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 9.0, 0.0] 51.335972526308666
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 10.0, 0.0] 3.4135792825025134e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 11.0, 0.0] 1.5439406885622875e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 12.0, 0.0] 53.40284512158653
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 13.0, 0.0] 0.4327828074772595
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 14.0, 0.0] 1.6361444765895654e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 15.0, 0.0] 1.6679900421835276e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 16.0, 0.0] 11.683249031909723
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 17.0, 0.0] 1.489919182500269e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 18.0, 0.0] 1.9949279130992352e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 1.0] [1.0, -1.0, 19.0, 0.0] 5.927258003617367
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 0.0, 0.0] 0.6303171923139498
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.422573483828463e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 2.0, 0.0] 46.71793555187381
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 3.0, 0.0] 4.319125305803318e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 4.0, 0.0] 5.732164500616201e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 5.0, 0.0] 35.828740675491794
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 6.0, 0.0] 2.3536799030718875e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 7.0, 0.0] 36.56721106979091
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 8.0, 0.0] 7.915644209034956
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.494623678542807e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 10.0, 0.0] 4.41946357933717
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 11.0, 0.0] 9.686368771097781
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 12.0, 0.0] 5.02380856905774e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 13.0, 0.0] 6.021620211513772e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.5165106667430646
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 15.0, 0.0] 4.5683255495336015
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 16.0, 0.0] 3.569642258884078e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.5378855839266712
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 18.0, 0.0] 20.356046448684793
+SOCC [S,M,index,reference] [0.0, 0.0, 0.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.1348861099870446e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 1.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.3997366202393863e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 1.0, 0.0] 0.4644803360919874
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 2.0, 0.0] 3.936763670837053e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 3.0, 0.0] 43.737450784391335
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 4.0, 0.0] 4.397960408215327
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 5.0, 0.0] 2.3560057662990117e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.6279956329774943
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 7.0, 0.0] 3.3810126528778704e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 8.0, 0.0] 2.680381077441942e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 9.0, 0.0] 36.072457252056665
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 10.0, 0.0] 2.54643878708234e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 11.0, 0.0] 1.8743511444073185e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 12.0, 0.0] 32.009270911639504
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 13.0, 0.0] 17.22372695771785
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 14.0, 0.0] 4.3581478359918156e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 15.0, 0.0] 3.972526135368129e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.538491826421992
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 17.0, 0.0] 3.543047835654994e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.9998236236681296e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 1.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.23006907426834278
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 2.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.960452516905886e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 1.0, 0.0] 4.2124650990406245
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 2.0, 0.0] 1.4586414193844143e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 3.0, 0.0] 4.877261663541622
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 4.0, 0.0] 0.7722961548383127
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 5.0, 0.0] 4.1020101079874115e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 6.0, 0.0] 2.634522438302871
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 7.0, 0.0] 8.407977921301995e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 8.0, 0.0] 3.238766759896507e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 9.0, 0.0] 1.276934974232474
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 10.0, 0.0] 2.8249500702644524e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 11.0, 0.0] 3.032106590556327e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 12.0, 0.0] 3.7457019263442928
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 13.0, 0.0] 17.58262506942095
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 14.0, 0.0] 9.909859089767762e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.5326535495000869e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 16.0, 0.0] 3.8532777031507877
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 17.0, 0.0] 2.7782506878823572e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 18.0, 0.0] 2.4658166250564097e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 2.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.8295732014608452
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 3.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 0.0, 0.0] 23.313887680590106
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 1.0, 0.0] 8.596139585060438e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 2.0, 0.0] 23.945309347353227
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 3.0, 0.0] 4.0418377957317664e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 4.0, 0.0] 1.2178295575148267e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 5.0, 0.0] 1.8984164108855073
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 6.0, 0.0] 5.13921924013138e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 7.0, 0.0] 5.863427011107155
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.5472178944402989
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 9.0, 0.0] 1.0202117016912229e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 10.0, 0.0] 1.3940710136074537
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 11.0, 0.0] 7.865807189499506
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 12.0, 0.0] 7.17524779308761e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 13.0, 0.0] 7.178695881836784e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.6893117322009621
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.35175562146001993
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.3170046069848917e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.6348264280233197
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 18.0, 0.0] 5.531364560108429
+SOCC [S,M,index,reference] [0.0, 0.0, 3.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.619911318225165e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 4.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.2426626285552135e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 1.0, 0.0] 3.7101762646457583
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 2.0, 0.0] 1.7796507732887233e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 3.0, 0.0] 0.025870517128458382
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 4.0, 0.0] 1.6639602257791108
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 5.0, 0.0] 2.6488753444386962e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.06635082836024758
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 7.0, 0.0] 2.0716370938853678e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 8.0, 0.0] 1.1574739849663825e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 9.0, 0.0] 0.8545580255019671
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 10.0, 0.0] 8.208555868582683e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 11.0, 0.0] 4.1625137605877216e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 12.0, 0.0] 2.1922021498138324
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.18814480371845635
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 14.0, 0.0] 8.061022497909699e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 15.0, 0.0] 5.255876952941567e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.8964260509250953
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 17.0, 0.0] 2.0524171302596945e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 18.0, 0.0] 3.7285342359950074e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 4.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.865028791739208
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 5.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 0.0, 0.0] 1.1002940549273906e-09
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 1.0, 0.0] 28.166591403931687
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 2.0, 0.0] 2.2195993048244452e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 3.0, 0.0] 0.0218665558224538
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 4.0, 0.0] 15.770981970396477
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 5.0, 0.0] 5.112494849305672e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.3504313316833057
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 7.0, 0.0] 8.187189137653226e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 8.0, 0.0] 1.041461002902657e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 9.0, 0.0] 10.426921481479084
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 10.0, 0.0] 1.2480647103871003e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 11.0, 0.0] 8.47094007612642e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 12.0, 0.0] 20.890619107447367
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.016981951259628283
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.2689023720471272e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 15.0, 0.0] 5.1582612362190775e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.06645431925884661
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.7372057641356658e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 18.0, 0.0] 5.858996305709123e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 5.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.8120376745057167
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 6.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 0.0, 0.0] 30.276266398826575
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 1.0, 0.0] 7.184690720523069e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.0018404750543338597
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 3.0, 0.0] 5.625712128046319e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 4.0, 0.0] 3.705615564879325e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 5.0, 0.0] 14.374132009108314
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.8197389599775664e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 7.0, 0.0] 19.54430307480004
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.14955430584139992
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 9.0, 0.0] 4.0781750960008435e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 10.0, 0.0] 5.606123611127348
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.29459839705290275
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 12.0, 0.0] 5.740993409378116e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 13.0, 0.0] 8.9464826515959e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.8210463918575228
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.11950839437134977
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 16.0, 0.0] 5.720162375066845e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.6979840282668933
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 18.0, 0.0] 17.782151824264485
+SOCC [S,M,index,reference] [0.0, 0.0, 6.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.4032823890417192e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 7.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 0.0, 0.0] 43.2429945090795
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.3409501128364157e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 2.0, 0.0] 37.14931622383726
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 3.0, 0.0] 3.0479385764934323e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 4.0, 0.0] 8.031510117040137e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 5.0, 0.0] 7.676686611942959
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 6.0, 0.0] 4.358327719312391e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 7.0, 0.0] 1.1579105428851333
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.5672492402420789
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 9.0, 0.0] 3.25615000216863e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 10.0, 0.0] 0.18801094555476752
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 11.0, 0.0] 6.96728858089557
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 12.0, 0.0] 7.322053918452991e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.2363614024879933e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.9009739940044484
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.5203909244299345
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.985207239115659e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.21709053723314456
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 18.0, 0.0] 19.35148163506893
+SOCC [S,M,index,reference] [0.0, 0.0, 7.0, 0.0] [1.0, -1.0, 19.0, 0.0] 4.6938224959434666e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 8.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 0.0, 0.0] 20.371738273882393
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.0785072453023163e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.2187653522286076
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 3.0, 0.0] 7.597802628166068e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 4.0, 0.0] 4.962812422781331e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 5.0, 0.0] 13.068321457284249
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 6.0, 0.0] 9.200470479974673e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 7.0, 0.0] 19.668161993289438
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.6115806794356033
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 9.0, 0.0] 1.7657125380634787e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 10.0, 0.0] 8.419686547124089
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.05522732004576578
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.793850662425854e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 13.0, 0.0] 9.813364476675424e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.580945321537352
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.0450300381889444
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 16.0, 0.0] 3.6325160816525554e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.11263986695845556
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 18.0, 0.0] 18.0720844364139
+SOCC [S,M,index,reference] [0.0, 0.0, 8.0, 0.0] [1.0, -1.0, 19.0, 0.0] 9.284977862302284e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 9.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 0.0, 0.0] 3.4039350523637063e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 1.0, 0.0] 17.818043726100104
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 2.0, 0.0] 3.646743626407357e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 3.0, 0.0] 6.286728237412498
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 4.0, 0.0] 3.9677080800014712
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 5.0, 0.0] 1.0977163694427718e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.2658660207584589
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 7.0, 0.0] 3.276059443850433e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 8.0, 0.0] 6.744343694212599e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.4082273288405145
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 10.0, 0.0] 1.909083747203274e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 11.0, 0.0] 1.5257606907794508e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 12.0, 0.0] 5.098345496982679
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 13.0, 0.0] 11.280396334501452
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.8480315065624786e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.330624832923991e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.11534850497748152
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.9799635835577263e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 18.0, 0.0] 3.003140604226884e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 9.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.2521582967670779
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 10.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 0.0, 0.0] 8.305737809050653
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 1.0, 0.0] 6.29721917939986e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 2.0, 0.0] 10.037908289201136
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 3.0, 0.0] 1.2291164710669412e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 4.0, 0.0] 6.231993441703355e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 5.0, 0.0] 0.138041102043254
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 6.0, 0.0] 6.916210027842527e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 7.0, 0.0] 6.343241758522345
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.14634266296598336
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 9.0, 0.0] 5.777773693703067e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 10.0, 0.0] 0.6378352458140931
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 11.0, 0.0] 4.488029558686447
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 12.0, 0.0] 7.385716941435079e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.2777559297390186e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.10584721806825742
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.566003997117313
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.9877677870656014e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 17.0, 0.0] 2.5320422909127367
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 18.0, 0.0] 0.3319988780916916
+SOCC [S,M,index,reference] [0.0, 0.0, 10.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.9877767381951735e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 11.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 0.0, 0.0] 31.95207261099813
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 1.0, 0.0] 1.8950482116621554e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.2690890568282964
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 3.0, 0.0] 7.554040653147856e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 4.0, 0.0] 9.41387308850714e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 5.0, 0.0] 19.26450095231576
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.4991023071117145e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 7.0, 0.0] 20.584865893364405
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.7942543907581638
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.3798011421247994e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 10.0, 0.0] 10.149772673575361
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.1053674035113453
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 12.0, 0.0] 2.2209563155471405e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.831683721190864e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.6310481596707525
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.619779928254219
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 16.0, 0.0] 2.4942811143421393e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.46072053846254085
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 18.0, 0.0] 18.787211874957684
+SOCC [S,M,index,reference] [0.0, 0.0, 11.0, 0.0] [1.0, -1.0, 19.0, 0.0] 6.717155888121007e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 12.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 0.0, 0.0] 2.3934913461232354
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 1.0, 0.0] 4.750177488104523e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 2.0, 0.0] 2.268452617220875
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 3.0, 0.0] 1.4555748239034085e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 4.0, 0.0] 8.562785952564857e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 5.0, 0.0] 0.3609583696196223
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 6.0, 0.0] 7.58680718762131e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 7.0, 0.0] 0.4764523906048249
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 8.0, 0.0] 1.850789234039808
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 9.0, 0.0] 1.2382626606020842e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 10.0, 0.0] 0.1775516379092054
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.4513396281683977
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.1219305747152742e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 13.0, 0.0] 2.441442127760686e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.465349203734626
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 15.0, 0.0] 3.301199358037916
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.4767730637366942e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.10855154308592677
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.3699576427232771
+SOCC [S,M,index,reference] [0.0, 0.0, 12.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.4793768902833842e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 13.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 0.0, 0.0] 4.961799733121021
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 1.0, 0.0] 9.471948717270513e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.16439141869375287
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 3.0, 0.0] 2.9141605509531117e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 4.0, 0.0] 1.1467330834809526e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 5.0, 0.0] 1.9311102991048141
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 6.0, 0.0] 6.201533678822661e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 7.0, 0.0] 2.4860047797353126
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.3073999135044439
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 9.0, 0.0] 5.21139883059705e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 10.0, 0.0] 0.9657443459127619
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.039445795608942326
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 12.0, 0.0] 3.0147862737602775e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 13.0, 0.0] 3.591924138049385e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 14.0, 0.0] 3.7929909376842708
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.5547668132115824
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 16.0, 0.0] 6.161003368894483e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.12269892263810814
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.5027519811785095
+SOCC [S,M,index,reference] [0.0, 0.0, 13.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.5195870950239715e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [0.0, 0.0, 14.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 0.0, 0.0] 1.081055668194237e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 1.0, 0.0] 1.981091592953274
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 2.0, 0.0] 2.4692404611791902e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 3.0, 0.0] 0.17111192520703516
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 4.0, 0.0] 3.440137812229072
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 5.0, 0.0] 7.007094062822611e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.205686952771867
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 7.0, 0.0] 6.533909931594508e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 8.0, 0.0] 6.18595284819029e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 9.0, 0.0] 0.8362720582676966
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 10.0, 0.0] 8.156911082472117e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 11.0, 0.0] 4.221795443373706e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 12.0, 0.0] 0.5347562498540441
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.08195614838544045
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.4417843119486007e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 15.0, 0.0] 5.3667794330024805e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.3183384845459914
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 17.0, 0.0] 9.610876408864809e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 18.0, 0.0] 7.8068250817527e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 14.0, 0.0] [1.0, -1.0, 19.0, 0.0] 4.679283607490652
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [0.0, 0.0, 15.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 0.0, 0.0] 4.80167976643635e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 1.0, 0.0] 38.98902825127363
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 2.0, 0.0] 1.87256429494167e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 3.0, 0.0] 29.04563526843729
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 4.0, 0.0] 7.892676897540577
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 5.0, 0.0] 8.953446111515429e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.45688338353738356
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 7.0, 0.0] 6.234226070610752e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 8.0, 0.0] 4.945106974465832e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 9.0, 0.0] 4.91006226282973
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 10.0, 0.0] 5.02392291879041e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 11.0, 0.0] 1.2936540854260492e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 12.0, 0.0] 4.250310324382859
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 13.0, 0.0] 5.253755183926449
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.2817363450196018e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 15.0, 0.0] 9.627571628033471e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.32782042220550056
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.1446645366087623e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.1072192838291923e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 15.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.20539688590595642
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [0.0, 0.0, 16.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 0.0, 0.0] 6.913645942400423
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 1.0, 0.0] 5.472856408756434e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 2.0, 0.0] 0.022142229364860197
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 3.0, 0.0] 2.6332320625485464e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 4.0, 0.0] 6.529004480171597e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 5.0, 0.0] 4.019803495797147
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 6.0, 0.0] 2.7831252120816105e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 7.0, 0.0] 4.875667644852203
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.03795026367891752
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 9.0, 0.0] 5.4941503134033795e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 10.0, 0.0] 8.319350476429385
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.012405648796172333
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 12.0, 0.0] 5.4391292742233553e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 13.0, 0.0] 4.205777838168064e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.844158269059283
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.4280062560200632
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.0946120743878346e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.12178526071932516
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 18.0, 0.0] 5.673067160167012
+SOCC [S,M,index,reference] [0.0, 0.0, 16.0, 0.0] [1.0, -1.0, 19.0, 0.0] 3.636516553550898e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [0.0, 0.0, 17.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 0.0, 0.0] 4.4004365402492615e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 1.0, 0.0] 2.005349755227523
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 2.0, 0.0] 1.4966348813468006e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 3.0, 0.0] 1.5468171103578323
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 4.0, 0.0] 1.0293593621799486
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 5.0, 0.0] 2.8486324143240525e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.8786484197181514
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 7.0, 0.0] 2.922524276931652e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 8.0, 0.0] 7.081990323168936e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 9.0, 0.0] 0.009236546699478087
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 10.0, 0.0] 4.9242581537593735e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 11.0, 0.0] 8.63333113110788e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 12.0, 0.0] 0.22093518860626318
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.882222353013605
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.3224064828352175e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.3045641931453213e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 16.0, 0.0] 4.489685960794779
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 17.0, 0.0] 4.626333364967211e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 18.0, 0.0] 2.460041700009507e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 17.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.3036864435194864
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [0.0, 0.0, 18.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 0.0, 0.0] 1.639016421437402e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 1.0, 0.0] 5.27466390444987
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 2.0, 0.0] 6.669871467677003e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 3.0, 0.0] 0.07193342587212602
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 4.0, 0.0] 23.359442241675616
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 5.0, 0.0] 1.183490210064041e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.029649090076602474
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 7.0, 0.0] 7.14987939808975e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 8.0, 0.0] 3.78160480207532e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 9.0, 0.0] 9.020314783622403
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 10.0, 0.0] 1.4244499124992468e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 11.0, 0.0] 1.811217819135266e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.7705325416484634
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.050193388337476545
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.5373238031601234e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 15.0, 0.0] 7.353432761194329e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.8068215536098343
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.2502559900298602e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.4815004230837972e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 18.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.2782650456807547
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [0.0, 0.0, 19.0, 0.0] 0.0
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 0.0, 0.0] 1.2236370415684944e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 1.0, 0.0] 20.120615785062927
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 2.0, 0.0] 5.431757900015631e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 3.0, 0.0] 0.06613214243993773
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 4.0, 0.0] 22.300456378827082
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 5.0, 0.0] 9.579058939760368e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.674880448306321
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 7.0, 0.0] 3.663881252460826e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 8.0, 0.0] 3.233348688011711e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 9.0, 0.0] 11.798627843280137
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 10.0, 0.0] 2.6824662735113706e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 11.0, 0.0] 9.766321766673444e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 12.0, 0.0] 3.266362369888036
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.0016496341965068855
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 14.0, 0.0] 4.818044156097147e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 15.0, 0.0] 2.986952808830627e-11
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.5313144755603781
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 17.0, 0.0] 7.182462068923913e-12
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.689677688185127e-10
+SOCC [S,M,index,reference] [0.0, 0.0, 19.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.544473062165983
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 0.0, 0.0] 1.9535508535333317e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 1.0, 0.0] 3.6538484204162814e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 2.0, 0.0] 66.46945342277292
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 3.0, 0.0] 5.849491062546395e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 4.0, 0.0] 9.331268677996098e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 5.0, 0.0] 50.4913537275175
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 6.0, 0.0] 4.040077716867712e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 7.0, 0.0] 52.03780123481392
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 8.0, 0.0] 9.317090266345632
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 9.0, 0.0] 3.4011435804994617e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 10.0, 0.0] 6.26101145319187
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 11.0, 0.0] 12.989833493245268
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 12.0, 0.0] 5.54753052521249e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.1132468266897863e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 14.0, 0.0] 3.534254106021491
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 15.0, 0.0] 7.414765788863941
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 16.0, 0.0] 5.697638547889014e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.511246573770924
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 18.0, 0.0] 29.155949364134926
+SOCC [S,M,index,reference] [1.0, -1.0, 0.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.5076266246389532e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 1.0, 0.0] 1.7486467278062824e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 2.0, 0.0] 5.575337970431862e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 3.0, 0.0] 63.04046075160429
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 4.0, 0.0] 7.365171934513635
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 5.0, 0.0] 8.42392428512034e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.7445796504938541
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 7.0, 0.0] 4.651478849943162e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 8.0, 0.0] 4.058921941787373e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 9.0, 0.0] 50.90385478494074
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 10.0, 0.0] 3.453673512327152e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 11.0, 0.0] 2.7818705345541625e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 12.0, 0.0] 45.39159877279338
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 13.0, 0.0] 27.492340818035085
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 14.0, 0.0] 6.911833294842077e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 15.0, 0.0] 5.1931521883533424e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 16.0, 0.0] 2.751472693964774
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 17.0, 0.0] 5.56606763130101e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 18.0, 0.0] 2.939680543363364e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 1.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.11436371360704611
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 2.0, 0.0] 1.7781338984751894e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 3.0, 0.0] 2.145825995213459e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 4.0, 0.0] 1.7369733097669457e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 5.0, 0.0] 42.03620849563183
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.7908950204655305e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 7.0, 0.0] 50.778154432649174
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.11217065467401184
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.5115930859430857e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 10.0, 0.0] 7.374790648820768
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.46749331513776066
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 12.0, 0.0] 2.1674604736890958e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 13.0, 0.0] 6.933665837500723e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 14.0, 0.0] 3.330523470569973
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.2654755634469756
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 16.0, 0.0] 5.109817668053612e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.08016127704556092
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 18.0, 0.0] 42.54244704294704
+SOCC [S,M,index,reference] [1.0, -1.0, 2.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.076646392606089e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 3.0, 0.0] 3.002556099151679e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 4.0, 0.0] 5.987306135109979
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 5.0, 0.0] 5.941936918332481e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 6.0, 0.0] 0.0825907971866
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 7.0, 0.0] 3.6918227028193235e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 8.0, 0.0] 1.9166785177584613e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 9.0, 0.0] 27.79740527284737
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 10.0, 0.0] 1.5560887650556332e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 11.0, 0.0] 9.25281204477161e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 12.0, 0.0] 36.23424284541884
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.10427876852409522
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 14.0, 0.0] 6.15672659193348e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 15.0, 0.0] 4.591225129107771e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.350653288018593
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 17.0, 0.0] 7.39443220509922e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 18.0, 0.0] 6.069979931246201e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 3.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.48792258310488096
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 4.0, 0.0] 2.069189379214115e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 5.0, 0.0] 2.954764957162747e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 6.0, 0.0] 3.7026131337984705
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 7.0, 0.0] 5.849271106080582e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 8.0, 0.0] 5.757289227506916e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.6991129792346404
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 10.0, 0.0] 8.052901924902702e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 11.0, 0.0] 3.9751568383595075e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.4673324407174495
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 13.0, 0.0] 22.546951315135452
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.3474208605512745e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 15.0, 0.0] 2.1152797948436431e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 16.0, 0.0] 5.186679994510582
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 17.0, 0.0] 3.181157389210549e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 18.0, 0.0] 5.534988698208202e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 4.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.1741910391775594
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 5.0, 0.0] 2.3233439362101337e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 6.0, 0.0] 3.842249291351623e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 7.0, 0.0] 11.78922015744057
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.4139551156216802
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 9.0, 0.0] 1.8980070904144373e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 10.0, 0.0] 0.8960656272476056
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 11.0, 0.0] 11.294243035030393
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.2778608963775575e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.1683627928417116e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.615801392771684
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.2202111167810492
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 16.0, 0.0] 2.4961882567858044e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.0556812098151707
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.4288384147278177
+SOCC [S,M,index,reference] [1.0, -1.0, 5.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.0804181236718734e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 6.0, 0.0] 1.7706801900766773e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 7.0, 0.0] 6.0614112318834336e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 8.0, 0.0] 1.691642598344857e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 9.0, 0.0] 0.4381887924771992
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 10.0, 0.0] 1.445369277088276e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 11.0, 0.0] 5.181043644880281e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 12.0, 0.0] 0.9556697869910873
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 13.0, 0.0] 0.25238569292933744
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.0534312344470293e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 15.0, 0.0] 8.032003463784523e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.6827968922015424
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.555187903348179e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.6709075669532824e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 6.0, 0.0] [1.0, -1.0, 19.0, 0.0] 3.1349984009670746
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 7.0, 0.0] 2.0488303622258305e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 8.0, 0.0] 0.7596224926469283
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 9.0, 0.0] 1.0540854941016365e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 10.0, 0.0] 6.154643151970187
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 11.0, 0.0] 7.553927897063152
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 12.0, 0.0] 5.226919171735985e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.8704217829413505e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.5470989896397496
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.39197746304562175
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 16.0, 0.0] 2.371176147893301e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.26453914644279125
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 18.0, 0.0] 27.099845793705192
+SOCC [S,M,index,reference] [1.0, -1.0, 7.0, 0.0] [1.0, -1.0, 19.0, 0.0] 5.874962887834747e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 8.0, 0.0] 4.445747287336142e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.8052059167390405e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 10.0, 0.0] 0.43438611104479696
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 11.0, 0.0] 0.25100448717174767
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 12.0, 0.0] 6.860933640323679e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.6446831938214803e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.7528312537362347
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.20691913677227097
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 16.0, 0.0] 8.261574908361099e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.9913062431630323
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.1590596901533765
+SOCC [S,M,index,reference] [1.0, -1.0, 8.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.0700086669005046e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 9.0, 0.0] 2.580349765425909e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 10.0, 0.0] 6.56206154089115e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 11.0, 0.0] 2.7582199535506653e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 12.0, 0.0] 7.5831011113309295
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 13.0, 0.0] 20.070226276216736
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.1225175918782733e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 15.0, 0.0] 9.912304446638144e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.2956752438568441
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 17.0, 0.0] 4.20710563040032e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 18.0, 0.0] 3.733326262884444e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 9.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.4255245317349697
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 10.0, 0.0] 2.176979127793351e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 11.0, 0.0] 7.69575070595445
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 12.0, 0.0] 4.162593449710493e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 13.0, 0.0] 2.0582043888396405e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.09197443826415183
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.6576168167364169
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 16.0, 0.0] 4.950806314055795e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 17.0, 0.0] 4.787527283480114
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 18.0, 0.0] 3.002029155492371
+SOCC [S,M,index,reference] [1.0, -1.0, 10.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.1010458910707022e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 11.0, 0.0] 5.406318575432043e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.384552734739263e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 13.0, 0.0] 4.759703370169659e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 14.0, 0.0] 0.6090974867181794
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 15.0, 0.0] 0.07023707927086174
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 16.0, 0.0] 9.124036889653936e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.04174787515793691
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 18.0, 0.0] 9.738354612422821
+SOCC [S,M,index,reference] [1.0, -1.0, 11.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.3896239104113475e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 12.0, 0.0] 1.5587568895285094e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 13.0, 0.0] 6.085972650724607
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.2037801771542524e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.2685318659183546e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.28924757545485047
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 17.0, 0.0] 7.742441646817968e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.0003676971411742e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 12.0, 0.0] [1.0, -1.0, 19.0, 0.0] 0.3219219402479739
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 13.0, 0.0] 1.9054368686954889e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 14.0, 0.0] 1.683629899802735e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 15.0, 0.0] 5.232882431485379e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 16.0, 0.0] 0.16304616228577282
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 17.0, 0.0] 4.668548881285596e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 18.0, 0.0] 1.4603638530409477e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 13.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.0990540279236087
+SOCC [S,M,index,reference] [1.0, -1.0, 14.0, 0.0] [1.0, -1.0, 14.0, 0.0] 2.9726255728471485e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 14.0, 0.0] [1.0, -1.0, 15.0, 0.0] 4.292931632638242
+SOCC [S,M,index,reference] [1.0, -1.0, 14.0, 0.0] [1.0, -1.0, 16.0, 0.0] 1.9749302146668053e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 14.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.117634616419471
+SOCC [S,M,index,reference] [1.0, -1.0, 14.0, 0.0] [1.0, -1.0, 18.0, 0.0] 0.014763329009987586
+SOCC [S,M,index,reference] [1.0, -1.0, 14.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.1208155409257706e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 15.0, 0.0] [1.0, -1.0, 15.0, 0.0] 1.509213045750048e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 15.0, 0.0] [1.0, -1.0, 16.0, 0.0] 7.558844408777732e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 15.0, 0.0] [1.0, -1.0, 17.0, 0.0] 0.24550250340549398
+SOCC [S,M,index,reference] [1.0, -1.0, 15.0, 0.0] [1.0, -1.0, 18.0, 0.0] 0.22876472294619649
+SOCC [S,M,index,reference] [1.0, -1.0, 15.0, 0.0] [1.0, -1.0, 19.0, 0.0] 2.0587143882336338e-10
+SOCC [S,M,index,reference] [1.0, -1.0, 16.0, 0.0] [1.0, -1.0, 16.0, 0.0] 2.291701524008683e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 16.0, 0.0] [1.0, -1.0, 17.0, 0.0] 4.729557395782788e-12
+SOCC [S,M,index,reference] [1.0, -1.0, 16.0, 0.0] [1.0, -1.0, 18.0, 0.0] 2.9532905744749574e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 16.0, 0.0] [1.0, -1.0, 19.0, 0.0] 6.223421186458838
+SOCC [S,M,index,reference] [1.0, -1.0, 17.0, 0.0] [1.0, -1.0, 17.0, 0.0] 1.7145490119354235e-15
+SOCC [S,M,index,reference] [1.0, -1.0, 17.0, 0.0] [1.0, -1.0, 18.0, 0.0] 0.5994847009911911
+SOCC [S,M,index,reference] [1.0, -1.0, 17.0, 0.0] [1.0, -1.0, 19.0, 0.0] 7.590432641868015e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 18.0, 0.0] [1.0, -1.0, 18.0, 0.0] 2.2904612984265923e-16
+SOCC [S,M,index,reference] [1.0, -1.0, 18.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.5525635183123542e-11
+SOCC [S,M,index,reference] [1.0, -1.0, 19.0, 0.0] [1.0, -1.0, 19.0, 0.0] 1.121683394931878e-15
+STAGE RKS-TDA-soc SOC-SI: 3.40 s
+COMPLETE tda BIA wall_seconds 1061.3713617760222

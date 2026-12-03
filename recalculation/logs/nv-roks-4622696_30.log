@@ -1,0 +1,446 @@
+SLURM job 4622727 2026-12-02T13:11:59+08:00 index=30 stage=roks
+330a00c2c5eef545d43414aee4721d42d3aefa8b
+======================== XTDDFT version information =======================
+commit 330a00c2c5eef545d43414aee4721d42d3aefa8b
+Author: dilandaer <88363781+dilandaer@users.noreply.github.com>
+Date:   Tue Dec 1 15:29:46 2026 +0800
+
+    Use physical state labels for SF-TDA-up transition properties
+
+Working tree: dirty (uncommitted changes)
+====================== current equipment information ======================
+CPU: Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz
+GPU (detected): unknown (unavailable or not detected)
+System memory (total): 250.95 GiB
+===========================================================================
+RUN {"name": "NV1", "family": "nv", "source": "NV center/model1_xsf_tda.out", "geometry": [["C", "0.013407927336", "-2.184332433945", "-1.261124977503"], ["C", "2.072816337985", "-0.728110808067", "1.261124916167"], ["C", "-2.046000483361", "0.728110856252", "-1.261124999586"], ["C", "0.013407927350", "2.184332484837", "1.261124889340"], ["C", "-2.046000483336", "-1.456221717860", "0.000000000000"], ["C", "0.013407927344", "-0.000000050882", "-2.522249872123"], ["C", "0.013407927344", "-0.000000050882", "2.522249872123"], ["C", "2.072816337988", "1.456221621431", "0.000000000000"], ["C", "0.013407927336", "-2.184332433945", "1.261124977503"], ["C", "2.072816337985", "-0.728110808067", "-1.261124916167"], ["C", "-2.046000483361", "0.728110856252", "1.261124999586"], ["C", "0.013407927350", "2.184332484837", "-1.261124889340"], ["H", "-1.077758712832", "-2.184332689207", "1.261208056505"], ["C", "0.571570392425", "-0.768947966550", "-1.331854768446"], ["H", "0.376741257595", "-0.513830929884", "3.412231150983"], ["H", "2.436127013067", "0.299559012396", "1.261166543925"], ["H", "-3.136000479407", "0.728110828066", "1.261124950790"], ["H", "-1.682689795110", "1.755780675167", "-1.261083180686"], ["H", "0.376741257596", "3.211994328995", "1.261124936036"], ["H", "0.376741257596", "-2.698163399106", "-2.151106214949"], ["H", "0.376741257596", "-2.698163399106", "2.151106214949"], ["H", "2.436127013049", "-1.241981771889", "-0.371157556072"], ["H", "-3.136000479411", "-1.456221661433", "0.000000000000"], ["H", "-1.682689795115", "0.214239733660", "-2.151092261534"], ["H", "-1.682689795115", "0.214239733660", "2.151092261534"], ["C", "0.571571565218", "1.537901720561", "-0.000000000000"], ["H", "0.376786527711", "-2.698155399717", "-0.371157543250"], ["H", "2.436149661555", "-1.241941756089", "-2.151106217311"], ["H", "2.436149661555", "-1.241941756089", "2.151106217311"], ["N", "-1.683387613621", "0.000001063978", "-0.000000000000"], ["H", "0.376786527721", "1.027645838127", "-2.522249893598"], ["H", "0.376786527721", "1.027645838127", "2.522249893598"], ["H", "2.436149661559", "2.483883506884", "0.000000000000"], ["H", "-1.077758712832", "-2.184332689207", "-1.261208056505"], ["H", "0.376741257595", "-0.513830929884", "-3.412231150983"], ["C", "0.571570392421", "-0.768947966549", "1.331854768446"], ["H", "2.436127013034", "0.942422759493", "-0.890008987883"], ["H", "-3.136000479407", "0.728110828066", "-1.261124950790"], ["H", "-1.682689795110", "1.755780675167", "1.261083180686"], ["H", "0.376741257596", "3.211994328995", "-1.261124936036"], ["H", "0.376786527711", "-2.698155399717", "0.371157543250"], ["H", "-1.682689795120", "-1.970020408711", "0.890009080946"], ["H", "-1.682689795120", "-1.970020408711", "-0.890009080946"], ["H", "0.376786527691", "1.670509561594", "-2.151092345080"], ["H", "-1.077758712839", "2.184404562349", "-1.261083566737"], ["H", "-1.077758712837", "-0.000071873239", "-2.522291623330"], ["H", "-1.077758712839", "2.184404562349", "1.261083566737"], ["H", "0.376786527691", "1.670509561594", "2.151092345080"], ["H", "-1.077758712837", "-0.000071873239", "2.522291623330"], ["H", "2.436127013034", "0.942422759493", "0.890008987883"], ["H", "2.436127013067", "0.299559012396", "-1.261166543925"], ["H", "2.436127013049", "-1.241981771889", "0.371157556072"]], "charge": -1, "spin": 2, "roots": 7, "archived_roks_energy_ha": null} roks Python 3.12.8 PySCF 2.15.1 LibXC 7.1.2 threads 12
+#INFO: **** input file is /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/run.py ****
+"""Recalculate the paper's spin-free and spin-orbit results from archived geometries."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+from time import monotonic
+
+import numpy as np
+import pyscf
+from pyscf import dft, gto, lib, scf, tddft
+
+from XTDDFT.XTDDFT.sf_tda_up import SF_TDA_up
+from XTDDFT.XTDDFT.soc.si_driver import SI_driver
+from XTDDFT.XTDDFT.soc.x2c_somf import get_soDKH1_somf
+from XTDDFT.XTDDFT.xsf_tda_down import XSF_TDA_down
+from XTDDFT.XTDDFT.xtda import XTDA
+from XTDDFT.utils.backend import _asnumpy, set_backend
+from XTDDFT.utils.unit import eV2cm_1, ha2eV
+
+ROOT = Path(__file__).resolve().parent
+KERNELS = {"ALDA0": 0, "MCOL": 1}
+START = monotonic()
+
+
+@contextmanager
+def timed(label):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        print(f"STAGE {label}: {monotonic()-start:.2f} s", flush=True)
+
+
+def save_npz(path, **arrays):
+    pending = path.with_suffix(".pending.npz")
+    np.savez(pending, **arrays)
+    pending.replace(path)
+
+
+def rdks(spec, *, conventional=False):
+    family = spec["family"]
+    heavy = family in {"atomic", "diatomic", "octahedral"}
+    basis = "ANO-RCC-VTZP" if heavy else "cc-pvtz"
+    if family == "nv":
+        basis = "cc-pvdz"
+    if spec["name"] in {"BH", "HSiF", "HSiCl"}:
+        basis = {element: "cc-pvtz" if element=="H" else "cc-pcvtz"
+                 for element, *_ in spec["geometry"]}
+    spin = 0 if conventional else spec["spin"]
+    symmetry = not (conventional and family == "carbonyl")
+    geometry = "\n".join(" ".join(row) for row in spec["geometry"])
+    mol = gto.M(atom=geometry, unit="Angstrom", charge=spec["charge"], spin=spin,
+                symmetry=symmetry, basis=basis, verbose=4)
+    mf = (dft.RKS if conventional else dft.ROKS)(mol, xc="pbe0" if heavy else "b3lyp")
+    if heavy:
+        mf = scf.sfx2c(mf)
+    if family == "nv":
+        mf = mf.density_fit()
+        mf.grids.level = 4
+    mf.max_memory = int(os.environ.get("PYSCF_MAX_MEMORY", "16000"))
+    return mf
+
+
+def reference(spec, path, restore=False, conventional=False):
+    mf = rdks(spec, conventional=conventional)
+    mf.chkfile = str(path)
+    if restore:
+        mf.__dict__.update(lib.chkfile.load(str(path),"scf"))
+        mf.converged = True
+        return mf
+    mf.max_cycle = 200
+    mf.conv_tol = 1e-9
+    mf.kernel()
+    if not mf.converged:
+        density = mf.make_rdm1()
+        retry = mf.newton()
+        retry.max_cycle = 100
+        retry.kernel(dm0=density)
+        mf = retry
+    if not mf.converged:
+        raise RuntimeError("SCF failed to converge")
+    mo, _, stable, _ = mf.stability(return_status=True)
+    if not stable:
+        mf.kernel(dm0=mf.make_rdm1(mo, mf.mo_occ))
+        _, _, stable, _ = mf.stability(return_status=True, tol=1e-7, nroots=5)
+    if not (mf.converged and stable):
+        raise RuntimeError("Reference failed internal stability checks")
+    order = np.argsort(-mf.mo_occ, kind="stable")
+    mf.mo_coeff = mf.mo_coeff[:,order]
+    mf.mo_energy = mf.mo_energy[order]
+    mf.mo_occ = mf.mo_occ[order]
+    lib.chkfile.dump(str(path),"scf",dict(mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ,
+                                         mo_energy=mf.mo_energy, e_tot=mf.e_tot))
+    print("REFERENCE", mf.e_tot, "archived", spec["archived_roks_energy_ha"], flush=True)
+    return mf
+
+
+def packed_spin_flip(solver):
+    v = _asnumpy(solver.v)
+    dim = solver.nc*solver.nv + solver.nc*solver.no + solver.no*solver.nv
+    n = solver.no
+    oo = (_asnumpy(solver.vects) @ v[dim:]).reshape(n,n,-1)
+    diag = np.einsum("iik->ik",oo)
+    off = oo - np.einsum("ik,ij->ijk",diag,np.eye(n))
+    return np.vstack((v[:dim],off.reshape(n*n,-1),diag))
+
+
+def root_state(energy, vectors, count=None):
+    return list(zip(energy[:count],vectors.T[:count]))
+
+
+def verify(solver, roots):
+    if len(solver.e) != roots or not np.asarray(_asnumpy(solver.converged)).all():
+        raise RuntimeError(f"{type(solver).__name__} did not converge all {roots} requested roots")
+
+
+def response(spec, mf, out, use_gpu=False):
+    roots = spec["roots"]
+    family = spec["family"]
+    heavy = family in {"atomic","diatomic","octahedral"}
+    if use_gpu:
+        import cupy as cp
+        import gpu4pyscf.dft as gdft
+        free, total = cp.cuda.runtime.memGetInfo()
+        print("GPU memory free/total",free,total,flush=True)
+        set_backend("gpu")
+        gpu_mf = gdft.ROKS(mf.mol, xc=mf.xc).density_fit(auxbasis=mf.with_df.auxbasis)
+        gpu_mf.grids.level = mf.grids.level
+        for attr in ("mo_coeff","mo_occ","mo_energy"):
+            setattr(gpu_mf,attr,cp.asarray(getattr(mf,attr)))
+        gpu_mf.converged = True
+        gpu_mf.e_tot = mf.e_tot
+        gpu_mf.max_memory = mf.max_memory
+        mf = gpu_mf
+    backend = "gpu" if use_gpu else "cpu"
+    if family != "diradical":
+        with timed("XTDA"):
+            td = XTDA(mf, davidson_backend=backend,
+                      davidson_matvec_batch_size=2 if family=="nv" else None)
+            if family == "carbonyl":
+                td.kernel(nstates=roots, init_space=td.init_guess(roots+8))
+            else:
+                td.kernel(nstates=roots)
+            verify(td,roots)
+            spin_conserving = dict(so_e=_asnumpy(td.e),so_v=_asnumpy(td.v))
+    else:
+        spin_conserving = dict(so_e=np.zeros(0),so_v=np.zeros((0,0)))
+    for label in (["MCOL"] if family=="nv" else list(KERNELS)):
+        method = KERNELS[label]
+        with timed(label+" XSF-TDA"):
+            options = {"delta_a_diag_method": "df", "davidson_matvec_batch_size": 2} if family=="nv" else {}
+            xsf = XSF_TDA_down(mf,method=method,SA=3,collinear_samples=20,
+                               davidson_backend=backend,**options)
+            xsf.kernel(nstates=roots, remove=True)
+            verify(xsf,roots)
+        up = dict(sp_e=np.zeros(0),sp_v=np.zeros((0,0)))
+        if heavy:
+            with timed(label+" SF-TDA-up"):
+                td_up = SF_TDA_up(mf,method=method,collinear_samples=20)
+                td_up.kernel(nstates=roots)
+                verify(td_up,roots)
+                up = dict(sp_e=_asnumpy(td_up.e),sp_v=_asnumpy(td_up.v))
+        save_npz(out/f"{label}-response.npz",sm_e=_asnumpy(xsf.e),sm_v=packed_spin_flip(xsf),
+                 backend=backend, **spin_conserving, **up)
+
+
+def mo_soc(mf, spec):
+    relativistic = spec["family"] in {"atomic","diatomic","octahedral"}
+    with timed("AO SOC"):
+        workers = min(lib.num_threads(),6)
+        ao = get_soDKH1_somf(mf,mf.mol,lib.param.LIGHT_SPEED,
+                            iop="x2c" if relativistic else "bp", use_1c=True,
+                            include_mf2e=True, mf2e_impl="block-par", nproc=workers, backend="cpu")
+    with timed("AO to MO SOC"):
+        c = np.asfortranarray(mf.mo_coeff)
+        return np.stack([c.T @ a @ c for a in ao])
+
+
+def solve_si(mf, mo, states, path):
+    with timed(path.stem+" SOC-SI"):
+        si = SI_driver(mf=mf,S=mf.mol.spin/2,Vso=mo,states=states,cal_osc=False,backend="cpu")
+        h = np.asarray(si.make_heff())
+        np.testing.assert_allclose(h,h.conj().T,atol=1e-10,rtol=0)
+        es, vec = np.linalg.eigh(h)
+        labels = np.array([si.cal_pos(i) for i in range(si.dim_hso)])
+        save_npz(path, hso_ha=si.hso, heff_ha=h, energy_ha=es, energy_ev=es*ha2eV,
+                 vector=vec,state_labels_S_M_index_igs=labels)
+        print("SOC levels (eV relative to lowest)",(es-es[0])*ha2eV,flush=True)
+        for i, left in enumerate(labels):
+            if left[1] != -left[0]:
+                continue
+            li = np.where((labels[:,0]==left[0])&(labels[:,2]==left[2])&(labels[:,3]==left[3]))[0]
+            for j,right in enumerate(labels):
+                if j<i or right[1] != -right[0]:
+                    continue
+                ri = np.where((labels[:,0]==right[0])&(labels[:,2]==right[2])&(labels[:,3]==right[3]))[0]
+                print("SOCC [S,M,index,reference]",left.tolist(),right.tolist(),
+                      np.linalg.norm(np.asarray(si.hso)[np.ix_(li,ri)])*ha2eV*eV2cm_1,flush=True)
+
+
+def soc(spec,mf,out):
+    mo=mo_soc(mf,spec)
+    if spec["family"]=="nv":
+        save_npz(out/"SOC-integrals.npz", vso_mo_ha=mo)
+    for label in (["MCOL"] if spec["family"]=="nv" else list(KERNELS)):
+        with np.load(out/f"{label}-response.npz") as v:
+            count=3 if spec["family"]=="nv" else None
+            states={channel:root_state(v[tag+"_e"],v[tag+"_v"],count)
+                    for tag,channel in (("sm","|S->"),("so","|So>"),("sp","|S+>"))}
+            solve_si(mf,mo,states,out/f"{label}-soc.npz")
+            if spec["family"]=="nv":
+                nc=int(np.count_nonzero(mf.mo_occ==2))
+                nv=int(np.count_nonzero(mf.mo_occ==0))
+                states["|So>"]=[(e,np.r_[x[:-nc*nv],-x[-nc*nv:]]) for e,x in states["|So>"]]
+                solve_si(mf,mo,states,out/"MCOL-soc-old-CV1.npz")
+
+
+def conventional_tda(spec,out):
+    with timed("RKS"):
+        mf=reference(spec,out/"RKS.chk",conventional=True)
+    roots=5 if spec["family"]=="diradical" else spec["roots"]
+    states={"|S->":[]}
+    for singlet,label in ((True,"|So>"),(False,"|S+>")):
+        with timed("RKS TDA "+label):
+            td=tddft.TDA(mf)
+            td.singlet=singlet
+            td.max_cycle=200
+            td.positive_eig_threshold=-np.inf if spec["family"]=="diradical" else 1e-3
+            td.kernel(nstates=roots)
+            if len(td.e)!=roots or not all(td.converged):
+                raise RuntimeError(f"Conventional TDA {label} did not converge all roots")
+            td.analyze()
+            vectors=np.column_stack([x.ravel()/np.linalg.norm(x) for x,_ in td.xy])
+            save_npz(out/("RKS-"+("singlet" if singlet else "triplet")+".npz"),
+                     energy_ha=td.e, vectors=vectors)
+            states[label]=root_state(td.e,vectors)
+    solve_si(mf,mo_soc(mf,spec),states,out/"RKS-TDA-soc.npz")
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("index",type=int)
+    ap.add_argument("stage",choices=["all","roks","response","soc","tda"])
+    ap.add_argument("--gpu",action="store_true")
+    args=ap.parse_args()
+    lib.num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK","2")))
+    spec=json.loads((ROOT/"inputs.json").read_text())[args.index]
+    out=ROOT/"results"/spec["name"]
+    out.mkdir(parents=True,exist_ok=True)
+    print("RUN",json.dumps(spec),args.stage,"Python",platform.python_version(),
+          "PySCF",pyscf.__version__,"LibXC",dft.libxc.__version__,"threads",lib.num_threads(),flush=True)
+    checkpoint=out/"ROKS.chk"
+    if args.stage in ("all","roks"):
+        with timed("ROKS"):
+            mf=reference(spec,checkpoint)
+    elif args.stage!="tda":
+        mf=reference(spec,checkpoint,restore=True)
+    if args.stage in ("all","response"):
+        response(spec,mf,out,use_gpu=args.gpu)
+    if args.stage in ("all","soc"):
+        soc(spec,mf,out)
+    if args.stage=="tda":
+        conventional_tda(spec,out)
+    print("COMPLETE",args.stage,spec["name"],"wall_seconds",monotonic()-START,flush=True)
+
+
+if __name__=="__main__":
+    main()
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='cu288', release='4.18.0-553.153.1.kos5_8.x86_64', version='#1 SMP Mon Aug 10 17:03:16 CST 2026', machine='x86_64')  Threads 12
+Python 3.12.8 | packaged by Anaconda, Inc. | (main, Dec 11 2024, 16:31:09) [GCC 11.2.0]
+numpy 2.3.5  scipy 1.18.1  h5py 3.16.0
+Date: Wed Dec  2 13:12:03 2026
+PySCF version 2.15.1
+PySCF path  /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/.venv/lib/python3.12/site-packages/pyscf
+
+[ENV] PYSCF_MAX_MEMORY 24576
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 52
+[INPUT] num. electrons = 134
+[INPUT] charge = -1
+[INPUT] spin (= nelec alpha-beta = 2S) = 2
+[INPUT] symmetry True subgroup None
+[INPUT] Mole.unit = Angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 C      0.013407927336  -2.184332433945  -1.261124977503 AA    0.025337310563  -4.127790065161  -2.383180816329 Bohr   0.0
+[INPUT]  2 C      2.072816337985  -0.728110808067   1.261124916167 AA    3.917055185316  -1.375930015582   2.383180700421 Bohr   0.0
+[INPUT]  3 C     -2.046000483361   0.728110856252  -1.261124999586 AA   -3.866380564280   1.375930106639  -2.383180858060 Bohr   0.0
+[INPUT]  4 C      0.013407927350   2.184332484837   1.261124889340 AA    0.025337310590   4.127790161333   2.383180649725 Bohr   0.0
+[INPUT]  5 C     -2.046000483336  -1.456221717860   0.000000000000 AA   -3.866380564233  -2.751860223399   0.000000000000 Bohr   0.0
+[INPUT]  6 C      0.013407927344  -0.000000050882  -2.522249872123 AA    0.025337310578  -0.000000096153  -4.766361476032 Bohr   0.0
+[INPUT]  7 C      0.013407927344  -0.000000050882   2.522249872123 AA    0.025337310578  -0.000000096153   4.766361476032 Bohr   0.0
+[INPUT]  8 C      2.072816337988   1.456221621431   0.000000000000 AA    3.917055185321   2.751860041175   0.000000000000 Bohr   0.0
+[INPUT]  9 C      0.013407927336  -2.184332433945   1.261124977503 AA    0.025337310563  -4.127790065161   2.383180816329 Bohr   0.0
+[INPUT] 10 C      2.072816337985  -0.728110808067  -1.261124916167 AA    3.917055185316  -1.375930015582  -2.383180700421 Bohr   0.0
+[INPUT] 11 C     -2.046000483361   0.728110856252   1.261124999586 AA   -3.866380564280   1.375930106639   2.383180858060 Bohr   0.0
+[INPUT] 12 C      0.013407927350   2.184332484837  -1.261124889340 AA    0.025337310590   4.127790161333  -2.383180649725 Bohr   0.0
+[INPUT] 13 H     -1.077758712832  -2.184332689207   1.261208056505 AA   -2.036668795616  -4.127790547536   2.383337812889 Bohr   0.0
+[INPUT] 14 C      0.571570392425  -0.768947966550  -1.331854768446 AA    1.080111502593  -1.453101060821  -2.516840750059 Bohr   0.0
+[INPUT] 15 H      0.376741257595  -0.513830929884   3.412231150983 AA    0.711937796679  -0.970999731811   6.448182349067 Bohr   0.0
+[INPUT] 16 H      2.436127013067   0.299559012396   1.261166543925 AA    4.603612859351   0.566084491574   2.383259365483 Bohr   0.0
+[INPUT] 17 H     -3.136000479407   0.728110828066   1.261124950790 AA   -5.926182032584   1.375930053375   2.383180765849 Bohr   0.0
+[INPUT] 18 H     -1.682689795110   1.755780675167  -1.261083180686 AA   -3.179822865358   3.317944610870  -2.383101831792 Bohr   0.0
+[INPUT] 19 H      0.376741257596   3.211994328995   1.261124936036 AA    0.711937796681   6.069789595457   2.383180737968 Bohr   0.0
+[INPUT] 20 H      0.376741257596  -2.698163399106  -2.151106214949 AA    0.711937796681  -5.098789863636  -4.065001611103 Bohr   0.0
+[INPUT] 21 H      0.376741257596  -2.698163399106   2.151106214949 AA    0.711937796681  -5.098789863636   4.065001611103 Bohr   0.0
+[INPUT] 22 H      2.436127013049  -1.241981771889  -0.371157556072 AA    4.603612859317  -2.347005400572  -0.701386130039 Bohr   0.0
+[INPUT] 23 H     -3.136000479411  -1.456221661433   0.000000000000 AA   -5.926182032592  -2.751860116767   0.000000000000 Bohr   0.0
+[INPUT] 24 H     -1.682689795115   0.214239733660  -2.151092261534 AA   -3.179822865368   0.404854421617  -4.064975242971 Bohr   0.0
+[INPUT] 25 H     -1.682689795115   0.214239733660   2.151092261534 AA   -3.179822865368   0.404854421617   4.064975242971 Bohr   0.0
+[INPUT] 26 C      0.571571565218   1.537901720561   0.000000000000 AA    1.080113718851   2.906213058358   0.000000000000 Bohr   0.0
+[INPUT] 27 H      0.376786527711  -2.698155399717  -0.371157543250 AA    0.712023344800  -5.098774746982  -0.701386105809 Bohr   0.0
+[INPUT] 28 H      2.436149661555  -1.241941756089  -2.151106217311 AA    4.603655658791  -2.346929781670  -4.065001615567 Bohr   0.0
+[INPUT] 29 H      2.436149661555  -1.241941756089   2.151106217311 AA    4.603655658791  -2.346929781670   4.065001615567 Bohr   0.0
+[INPUT] 30 N     -1.683387613621   0.000001063978   0.000000000000 AA   -3.181141551229   0.000002010627   0.000000000000 Bohr   0.0
+[INPUT] 31 H      0.376786527721   1.027645838127  -2.522249893598 AA    0.712023344819   1.941969187109  -4.766361516614 Bohr   0.0
+[INPUT] 32 H      0.376786527721   1.027645838127   2.522249893598 AA    0.712023344819   1.941969187109   4.766361516614 Bohr   0.0
+[INPUT] 33 H      2.436149661559   2.483883506884   0.000000000000 AA    4.603655658798   4.693859553335   0.000000000000 Bohr   0.0
+[INPUT] 34 H     -1.077758712832  -2.184332689207  -1.261208056505 AA   -2.036668795616  -4.127790547536  -2.383337812889 Bohr   0.0
+[INPUT] 35 H      0.376741257595  -0.513830929884  -3.412231150983 AA    0.711937796679  -0.970999731811  -6.448182349067 Bohr   0.0
+[INPUT] 36 C      0.571570392421  -0.768947966549   1.331854768446 AA    1.080111502586  -1.453101060819   2.516840750059 Bohr   0.0
+[INPUT] 37 H      2.436127013034   0.942422759493  -0.890008987883 AA    4.603612859289   1.780920908999  -1.681873235500 Bohr   0.0
+[INPUT] 38 H     -3.136000479407   0.728110828066  -1.261124950790 AA   -5.926182032584   1.375930053375  -2.383180765849 Bohr   0.0
+[INPUT] 39 H     -1.682689795110   1.755780675167   1.261083180686 AA   -3.179822865358   3.317944610870   2.383101831792 Bohr   0.0
+[INPUT] 40 H      0.376741257596   3.211994328995  -1.261124936036 AA    0.711937796681   6.069789595457  -2.383180737968 Bohr   0.0
+[INPUT] 41 H      0.376786527711  -2.698155399717   0.371157543250 AA    0.712023344800  -5.098774746982   0.701386105809 Bohr   0.0
+[INPUT] 42 H     -1.682689795120  -1.970020408711   0.890009080946 AA   -3.179822865377  -3.722799032268   1.681873411364 Bohr   0.0
+[INPUT] 43 H     -1.682689795120  -1.970020408711  -0.890009080946 AA   -3.179822865377  -3.722799032268  -1.681873411364 Bohr   0.0
+[INPUT] 44 H      0.376786527691   1.670509561594  -2.151092345080 AA    0.712023344762   3.156805559880  -4.064975400850 Bohr   0.0
+[INPUT] 45 H     -1.077758712839   2.184404562349  -1.261083566737 AA   -2.036668795629   4.127926368090  -2.383102561323 Bohr   0.0
+[INPUT] 46 H     -1.077758712837  -0.000071873239  -2.522291623330 AA   -2.036668795626  -0.000135820737  -4.766440374378 Bohr   0.0
+[INPUT] 47 H     -1.077758712839   2.184404562349   1.261083566737 AA   -2.036668795629   4.127926368090   2.383102561323 Bohr   0.0
+[INPUT] 48 H      0.376786527691   1.670509561594   2.151092345080 AA    0.712023344762   3.156805559880   4.064975400850 Bohr   0.0
+[INPUT] 49 H     -1.077758712837  -0.000071873239   2.522291623330 AA   -2.036668795626  -0.000135820737   4.766440374378 Bohr   0.0
+[INPUT] 50 H      2.436127013034   0.942422759493   0.890008987883 AA    4.603612859289   1.780920908999   1.681873235500 Bohr   0.0
+[INPUT] 51 H      2.436127013067   0.299559012396  -1.261166543925 AA    4.603612859351   0.566084491574  -2.383259365483 Bohr   0.0
+[INPUT] 52 H      2.436127013049  -1.241981771889   0.371157556072 AA    4.603612859317  -2.347005400572   0.701386130039 Bohr   0.0
+
+nuclear repulsion = 1501.98527006113
+point group symmetry = Cs
+symmetry origin: [-7.72701032e-04  5.99055188e-07 -1.91993455e-17]
+symmetry axis x: [1.00000000e+00 5.63690681e-25 1.50160879e-12]
+symmetry axis y: [ 0.0000000e+00  1.0000000e+00 -3.7539117e-13]
+symmetry axis z: [-1.50160879e-12  3.75391170e-13  1.00000000e+00]
+num. orbitals of irrep A' = 217
+num. orbitals of irrep A" = 187
+number of shells = 188
+number of NR pGTOs = 668
+number of NR cGTOs = 404
+basis = cc-pvdz
+ecp = {}
+CPU time:         1.62
+
+
+******** <class 'pyscf.df.df_jk.DFSymAdaptedROKS'> ********
+method = DFSymAdaptedROKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 200
+direct_scf = False
+chkfile to save SCF result = /public/home/bnulizdtest/xsf_tda_soc_rerun_20261202/results/NV1/ROKS.chk
+max_memory 24576 MB (current use 128 MB)
+num. doubly occ = 66  num. singly occ = 2
+XC library pyscf.dft.libxc version 7.1.2
+    S. Lehtola, C. Steigemann, M. J. T. Oliveira, and M. A. L. Marques,  SoftwareX 7, 1–5 (2018)
+XC functionals = b3lyp
+    P. J. Stephens, F. J. Devlin, C. F. Chabalowski, and M. J. Frisch,  J. Phys. Chem. 98, 11623 (1994)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x14c229717420>
+grids dens level: 4
+symmetrized grids: True
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x14c2297172e0>
+small_rho_cutoff = 0
+Freeze 0 electrons in irreps []
+    134 free electrons in irreps A' A"
+Set gradient conv threshold to 3.16228e-05
+tot grids = 1022488
+******** <class 'pyscf.df.df.DF'> ********
+auxbasis = cc-pvdz-jkfit
+max_memory = 24576
+init E= -650.536171642177
+HOMO (A") = -0.143129222402544  LUMO (A') = -0.0298898453096061
+cycle= 1 E= -645.875176060964  delta_E= 4.66  |g|= 1.08  |ddm|= 5.31
+HOMO (A") = 0.253199677211118  LUMO (A') = 0.237771171741846
+cycle= 2 E= -644.643751238221  delta_E= 1.23  |g|= 2.35  |ddm|= 10.8
+HOMO (A") = 0.0681958353470415  LUMO (A') = 0.169885405399628
+cycle= 3 E= -646.152849952266  delta_E= -1.51  |g|= 0.483  |ddm|= 9.37
+HOMO (A") = 0.100544753617214  LUMO (A') = 0.172614144280826
+cycle= 4 E= -646.209351062745  delta_E= -0.0565  |g|= 0.0608  |ddm|= 0.495
+HOMO (A") = 0.0990611965709896  LUMO (A') = 0.176619761241358
+cycle= 5 E= -646.210153909482  delta_E= -0.000803  |g|= 0.0481  |ddm|= 0.209
+HOMO (A") = 0.0984338800551239  LUMO (A') = 0.176882171950282
+cycle= 6 E= -646.210687936941  delta_E= -0.000534  |g|= 0.0142  |ddm|= 0.071
+HOMO (A") = 0.0994711627257407  LUMO (A') = 0.176615426038047
+cycle= 7 E= -646.21074139516  delta_E= -5.35e-05  |g|= 0.004  |ddm|= 0.0202
+HOMO (A") = 0.0996656772832392  LUMO (A') = 0.176694902422185
+cycle= 8 E= -646.210745423721  delta_E= -4.03e-06  |g|= 0.001  |ddm|= 0.00522
+HOMO (A') = 0.0997429998142172  LUMO (A') = 0.176722640157879
+cycle= 9 E= -646.210745655567  delta_E= -2.32e-07  |g|= 0.000424  |ddm|= 0.00165
+HOMO (A") = 0.0997533250882263  LUMO (A') = 0.176724368128433
+cycle= 10 E= -646.210745700125  delta_E= -4.46e-08  |g|= 6.61e-05  |ddm|= 0.000519
+HOMO (A') = 0.0997582597665803  LUMO (A') = 0.176728630656513
+cycle= 11 E= -646.21074570133  delta_E= -1.2e-09  |g|= 2.44e-05  |ddm|= 0.000147
+HOMO (A") = 0.0997587647354807  LUMO (A') = 0.176728193774309
+cycle= 12 E= -646.210745701457  delta_E= -1.26e-10  |g|= 1.47e-05  |ddm|= 5.75e-05
+HOMO (A') = 0.0997582937955572  LUMO (A') = 0.1767279676684
+Extra cycle  E= -646.210745701017  delta_E= 4.4e-10  |g|= 3.88e-05  |ddm|= 8.12e-05
+converged SCF energy = -646.210745701017
+rohf_internal: lowest eigs of H = [0.13309778 0.20649252 0.25289201]
+<class 'pyscf.df.df_jk.DFSymAdaptedROKS'> wavefunction is stable in the internal stability analysis
+REFERENCE -646.2107457010168 archived None
+STAGE ROKS: 3779.50 s
+COMPLETE roks NV1 wall_seconds 3779.507400968112
